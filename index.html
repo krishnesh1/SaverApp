@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SaverApp — Fast Android Media Saver</title>
+  <meta name="description" content="Download SaverApp for Android. Save videos and audio in original quality with an on-device engine, built-in browser, and smart download queue." />
+  <link rel="icon" type="image/png" href="icon.png" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162036;
+      --border: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --accent: #60a5fa;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top, #172554 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 880px; margin: 0 auto; padding: 28px 20px 64px; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 56px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .brand img { width: 32px; height: 32px; border-radius: 8px; }
+    nav a { color: var(--muted); text-decoration: none; font-size: 14px; margin-left: 20px; }
+    nav a:hover { color: var(--text); }
+
+    .hero { text-align: center; padding: 12px 0 44px; }
+    .hero-icon {
+      width: 104px;
+      height: 104px;
+      border-radius: 24px;
+      margin-bottom: 22px;
+      box-shadow: 0 20px 50px rgba(37, 99, 235, 0.35);
+    }
+    .pill {
+      display: inline-block;
+      background: rgba(37, 99, 235, 0.16);
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 16px;
+    }
+    h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.15; letter-spacing: -0.02em; margin-bottom: 14px; }
+    .lead { color: var(--muted); font-size: 17px; max-width: 580px; margin: 0 auto 30px; }
+    .cta-row { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      background: linear-gradient(135deg, #2563eb, #3b82f6);
+      color: #fff;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 16px;
+      padding: 15px 28px;
+      border-radius: 14px;
+      box-shadow: 0 12px 30px rgba(37, 99, 235, 0.35);
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .btn-primary:hover { transform: translateY(-1px); background: linear-gradient(135deg, #1d4ed8, #2563eb); }
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 15px;
+      padding: 15px 22px;
+      border-radius: 14px;
+    }
+    .btn-secondary:hover { border-color: #334155; }
+    .meta { color: var(--muted); font-size: 13px; margin-top: 14px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin: 40px 0;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .card h3 { font-size: 16px; margin-bottom: 6px; }
+    .card p { color: var(--muted); font-size: 14px; }
+
+    .section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 26px;
+      margin-top: 24px;
+    }
+    .section h2 { font-size: 20px; margin-bottom: 14px; }
+    .steps { list-style: none; display: grid; gap: 12px; }
+    .steps li { display: flex; gap: 12px; align-items: flex-start; color: #cbd5e1; font-size: 15px; }
+    .num {
+      flex-shrink: 0;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: rgba(37, 99, 235, 0.2);
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    code {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 12px;
+      word-break: break-all;
+      color: #cbd5e1;
+    }
+    .disclaimer {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--muted);
+      font-size: 13px;
+    }
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    footer a { color: var(--accent); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <img src="icon.png" alt="SaverApp icon" />
+        <span>SaverApp</span>
+      </div>
+      <nav>
+        <a href="#features">Features</a>
+        <a href="#install">Install Guide</a>
+        <a href="privacy.html">Privacy</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <img class="hero-icon" src="icon.png" alt="SaverApp" />
+      <div class="pill">Android APK · v1.0.0</div>
+      <h1>Save videos &amp; audio in original quality</h1>
+      <p class="lead">
+        A clean, fast Android media saver with an on-device engine, built-in browser, separated Video &amp; Audio formats, and a smart download queue.
+      </p>
+      <div class="cta-row">
+        <a class="btn-primary" href="https://github.com/krishnesh1/SaverApp/releases/latest/download/SaverApp.apk">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12"></path>
+            <path d="m7 10 5 5 5-5"></path>
+            <path d="M5 20h14"></path>
+          </svg>
+          Download APK (v1.0.0)
+        </a>
+        <a class="btn-secondary" href="https://github.com/krishnesh1/SaverApp/releases/latest">
+          All Releases
+        </a>
+      </div>
+      <p class="meta">Size: ~115.6 MB · Android 7.0+ (arm64-v8a / armeabi-v7a) · Free</p>
+    </section>
+
+    <section id="features" class="grid">
+      <div class="card">
+        <h3>On-Device Engine</h3>
+        <p>Processes and merges media directly on your phone using built-in yt-dlp and FFmpeg — no external proxy server required.</p>
+      </div>
+      <div class="card">
+        <h3>Separate Video &amp; Audio</h3>
+        <p>Pick any available original video resolution (up to 4K where offered) or original audio streams (M4A/WEBM/OPUS) and MP3.</p>
+      </div>
+      <div class="card">
+        <h3>Smart Built-in Browser</h3>
+        <p>The Save pill appears only when a video is playing, prefetches formats smoothly, and caches results for instant reopening.</p>
+      </div>
+      <div class="card">
+        <h3>Queue &amp; Auto-Paste</h3>
+        <p>Supports concurrent downloads, thumbnails, live progress, retry/cancel, clipboard link detection, and Share-sheet links.</p>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <h2>How to Install on Android</h2>
+      <ol class="steps">
+        <li>
+          <span class="num">1</span>
+          <div>Tap <strong>Download APK (v1.0.0)</strong> above and wait for <code>SaverApp.apk</code> to finish downloading.</div>
+        </li>
+        <li>
+          <span class="num">2</span>
+          <div>Open the downloaded file. If Android prompts you, tap <strong>Settings → Allow from this source</strong> for your browser or file manager.</div>
+        </li>
+        <li>
+          <span class="num">3</span>
+          <div>Tap <strong>Install</strong> and open <strong>SaverApp</strong>. Tip: use the <strong>Update yt-dlp</strong> button on the Video link tab if a site changes its format.</div>
+        </li>
+      </ol>
+      <div class="disclaimer">
+        <strong>Verify authenticity (SHA-256 signing certificate):</strong><br />
+        <code>8a326aad65cef20f6c05ebb9f8b25e8bdcf22a17c268d6f0c78882d56237bc2a</code>
+      </div>
+      <div class="disclaimer">
+        Only download content you own or have permission to save. Respect creators' rights and each platform's terms of service.
+      </div>
+    </section>
+
+    <footer>
+      <span>© 2026 SaverApp</span>
+      <div>
+        <a href="privacy.html">Privacy Policy</a> ·
+        <a href="https://github.com/krishnesh1/SaverApp/releases">GitHub Releases</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
