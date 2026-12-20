@@ -1,0 +1,24 @@
+{
+  "name": "SaverApp",
+  "displayName": "SaverApp",
+  "expo": {
+    "name": "SaverApp",
+    "slug": "saverapp",
+    "version": "1.0.3",
+    "scheme": "saverapp",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "platforms": ["ios", "android"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.saverapp"
+    },
+    "android": {
+      "package": "com.saverapp",
+      "edgeToEdgeEnabled": true
+    }
+  },
+  "react-native-google-mobile-ads": {
+    "android_app_id": "ca-app-pub-8864694210001530~2088989470"
+  }
+}
