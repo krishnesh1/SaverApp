@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   Image,
@@ -27,7 +28,7 @@ import {
   getCookieHeaderForUrl,
   isNativeExtractorAvailable,
 } from './nativeExtractor';
-import { buildOptions, buildQuickOptions, type Option } from './options';
+import { buildOptions, type Option } from './options';
 
 type Props = {
   incoming?: { url: string; id: number };
@@ -58,6 +59,7 @@ export default function ExtractScreen({
   const [activeLink, setActiveLink] = useState('');
   const [queueingKey, setQueueingKey] = useState<string | null>(null);
   const [mediaTab, setMediaTab] = useState<'video' | 'audio' | 'image'>('video');
+  const [loading, setLoading] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [loginPrompt, setLoginPrompt] = useState<{ loggedIn: boolean; message: string } | null>(null);
   const fetchTokenRef = useRef(0);
@@ -79,6 +81,7 @@ export default function ExtractScreen({
     if (!forceRefresh) {
       const cached = getCachedExtract(target);
       if (cached) {
+        setLoading(false);
         setData(cached);
         setFetchedLink(target);
         if (cached.formats.length > 0 && cached.formats.every((f) => f.is_image)) {
@@ -88,8 +91,8 @@ export default function ExtractScreen({
       }
     }
 
-    // Show clean single quality list immediately (no dual "loading in background" clutter).
     setData(null);
+    setLoading(true);
     void extractLink(target, { forceRefresh })
       .then((res) => {
         if (fetchTokenRef.current !== token) return;
@@ -97,6 +100,8 @@ export default function ExtractScreen({
         setFetchedLink(target);
         if (res.formats.length > 0 && res.formats.every((f) => f.is_image)) {
           setMediaTab('image');
+        } else if (res.formats.length === 0) {
+          setExtractError('No downloadable media found for this link.');
         }
       })
       .catch(async (err: any) => {
@@ -113,8 +118,11 @@ export default function ExtractScreen({
           });
           return;
         }
-        if (err?.message && target.toLowerCase().includes('instagram.com')) {
-          setExtractError(err.message);
+        setExtractError(err?.message ?? 'Could not load this link.');
+      })
+      .finally(() => {
+        if (fetchTokenRef.current === token) {
+          setLoading(false);
         }
       });
   };
@@ -127,16 +135,14 @@ export default function ExtractScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming?.id]);
 
+  // Always show REAL extracted options (photos vs exact video/audio qualities) — never hardcoded fake presets!
   const allOptions = useMemo(() => {
     if (loginPrompt) return [];
     if (data && fetchedLink) {
       return buildOptions(fetchedLink, data, useOnDevice);
     }
-    if (activeLink) {
-      return buildQuickOptions(activeLink, useOnDevice);
-    }
     return [];
-  }, [data, fetchedLink, activeLink, useOnDevice, loginPrompt]);
+  }, [data, fetchedLink, useOnDevice, loginPrompt]);
 
   const videoOptions = useMemo(() => allOptions.filter((o) => o.kind === 'video'), [allOptions]);
   const audioOptions = useMemo(() => allOptions.filter((o) => o.kind === 'audio'), [allOptions]);
@@ -233,11 +239,23 @@ export default function ExtractScreen({
       </View>
 
       <Pressable
-        style={[styles.mainBtn, { backgroundColor: theme.accent }]}
-        onPress={() => void fetchLink(link)}
+        style={[styles.mainBtn, { backgroundColor: theme.accent }, loading && { opacity: 0.7 }]}
+        onPress={() => void fetchLink(link, true)}
+        disabled={loading}
       >
-        <Text style={styles.mainBtnText}>Get Download Options</Text>
+        <Text style={styles.mainBtnText}>
+          {loading ? 'Checking media…' : 'Get Download Options'}
+        </Text>
       </Pressable>
+
+      {loading && (
+        <View style={styles.loadingCard}>
+          <ActivityIndicator size="small" color={theme.accent} />
+          <Text style={[styles.loadingText, { color: theme.textSecondary }]}>
+            Detecting photo or video qualities…
+          </Text>
+        </View>
+      )}
 
       {loginPrompt ? (
         <View
@@ -465,6 +483,14 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   noticeText: { fontSize: 13, fontWeight: '600', lineHeight: 18 },
+  loadingCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 22,
+  },
+  loadingText: { fontSize: 13, fontWeight: '600' },
   loginCard: {
     borderWidth: 1,
     borderRadius: 14,

@@ -91,8 +91,13 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       "<video[^>]+src=[\"'](https:[^\"']+)[\"']",
       Pattern.CASE_INSENSITIVE,
     )
-    private val EMBED_CONTEXT_RE = Pattern.compile(
-      "\"contextJSON\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"",
+    private const val PREFS_NAME = "saver_ytdl_prefs"
+    private const val PREF_LAST_UPDATE_MS = "last_ytdlp_update_ms"
+    private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private val HEIGHT_RE = Pattern.compile("height\\s*<=\\s*(\\d{3,4})")
+    private val SCONTENT_IMG_RE = Pattern.compile(
+      "https://(?:scontent|instagram)[^\"'\\s<>]*\\.cdninstagram\\.com/[^\"'\\s<>]+",
+      Pattern.CASE_INSENSITIVE,
     )
     private val FB_VIDEO_URL_RE = Pattern.compile(
       "\"(?:browser_native_hd_url|browser_native_sd_url|playable_url_quality_hd|playable_url|hd_src_no_ratelimit|hd_src|sd_src)\"\\s*:\\s*\"(https:[^\"]+)\"",
@@ -103,6 +108,26 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
   }
 
   override fun getName(): String = "SaverYoutubeDL"
+
+  @Volatile
+  private var autoUpdateStarted = false
+
+  private fun maybeAutoUpdateYoutubeDLInBackground() {
+    if (autoUpdateStarted) return
+    val prefs = reactContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+    val last = prefs.getLong(PREF_LAST_UPDATE_MS, 0L)
+    if (System.currentTimeMillis() - last < AUTO_UPDATE_INTERVAL_MS) return
+    autoUpdateStarted = true
+    executor.execute {
+      try {
+        ensureInitialized()
+        YoutubeDL.getInstance().updateYoutubeDL(reactContext.applicationContext, UpdateChannel.STABLE)
+        prefs.edit().putLong(PREF_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
+      } catch (_: Exception) {
+        // Retry on a later launch
+      }
+    }
+  }
 
   private fun ensureInitialized() {
     if (initialized) return
@@ -119,6 +144,7 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       }
       initialized = true
     }
+    maybeAutoUpdateYoutubeDLInBackground()
   }
 
   private fun validateHttpUrl(rawUrl: String): String {
@@ -322,8 +348,104 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     return node.optString("display_url", "").takeIf { it.startsWith("https://") }
   }
 
+  /** Safe O(n) JSON string scanner after a key — avoids regex catastrophic backtracking / StackOverflowError on Android. */
+  private fun extractJsonStringAfterKey(text: String, key: String): String? {
+    val keyIdx = text.indexOf(key)
+    if (keyIdx < 0) return null
+    var i = keyIdx + key.length
+    val n = text.length
+    while (i < n && (text[i] == ' ' || text[i] == ':' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) {
+      i += 1
+    }
+    if (i >= n || text[i] != '"') return null
+    i += 1
+    val sb = StringBuilder()
+    while (i < n) {
+      val ch = text[i]
+      if (ch == '\\' && i + 1 < n) {
+        sb.append(ch)
+        sb.append(text[i + 1])
+        i += 2
+        continue
+      }
+      if (ch == '"') {
+        return sb.toString()
+      }
+      sb.append(ch)
+      i += 1
+    }
+    return null
+  }
+
+  private fun resolveRedirectUrl(targetUrl: String): String {
+    var current = targetUrl
+    for (hop in 0 until 4) {
+      var conn: HttpURLConnection? = null
+      try {
+        conn = (URL(current).openConnection() as HttpURLConnection).apply {
+          requestMethod = "HEAD"
+          instanceFollowRedirects = false
+          connectTimeout = 6_000
+          readTimeout = 6_000
+          setRequestProperty("User-Agent", DEFAULT_DESKTOP_UA)
+        }
+        val code = conn.responseCode
+        if (code in listOf(301, 302, 303, 307, 308)) {
+          val loc = conn.getHeaderField("Location") ?: break
+          current = URL(URL(current), loc).toString()
+        } else {
+          break
+        }
+      } catch (_: Exception) {
+        break
+      } finally {
+        try {
+          conn?.disconnect()
+        } catch (_: Exception) {
+        }
+      }
+    }
+    return current
+  }
+
+  private fun resolveInstagramMediaRedirect(shortcode: String, authCookie: String?): String? {
+    var conn: HttpURLConnection? = null
+    return try {
+      val endpoint = "https://www.instagram.com/p/$shortcode/media/?size=l"
+      conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        instanceFollowRedirects = false
+        connectTimeout = 7_000
+        readTimeout = 7_000
+        setRequestProperty("User-Agent", DEFAULT_DESKTOP_UA)
+        setRequestProperty("Referer", "https://www.instagram.com/")
+        if (!authCookie.isNullOrBlank()) setRequestProperty("Cookie", authCookie)
+      }
+      val code = conn.responseCode
+      if (code in listOf(301, 302, 303, 307, 308)) {
+        val loc = conn.getHeaderField("Location") ?: return null
+        if (loc.startsWith("https://") && !loc.contains("/accounts/login") && !loc.contains("static.cdninstagram.com")) {
+          loc
+        } else null
+      } else null
+    } catch (_: Exception) {
+      null
+    } finally {
+      try {
+        conn?.disconnect()
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun extractHeightHint(selector: String?): Int? {
+    if (selector.isNullOrBlank()) return null
+    val m = HEIGHT_RE.matcher(selector)
+    return if (m.find()) m.group(1)?.toIntOrNull() else null
+  }
+
   /**
-   * Public Instagram embed fallback (`/embed/captioned/`) — works for PUBLIC photos,
+   * Public Instagram embed fallback (`/embed/captioned/` & `/embed/`) — works for PUBLIC photos,
    * multi-photo carousels (`edge_sidecar_to_children`), and Reels without requiring login!
    */
   private fun extractInstagramEmbed(url: String, authCookie: String?): WritableMap? {
@@ -331,8 +453,11 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     if (!scMatcher.find()) return null
     val shortcode = scMatcher.group(1) ?: return null
     val isReel = url.lowercase(Locale.US).contains("/reel")
-    val embedUrl = "https://www.instagram.com/${if (isReel) "reel" else "p"}/$shortcode/embed/captioned/"
-    val html = fetchText(embedUrl, "https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie) ?: return null
+    val seg = if (isReel) "reel" else "p"
+    val embedCandidates = listOf(
+      "https://www.instagram.com/$seg/$shortcode/embed/captioned/",
+      "https://www.instagram.com/p/$shortcode/embed/",
+    )
 
     val formats = Arguments.createArray()
     val seenUrls = HashSet<String>()
@@ -362,12 +487,18 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
 
     val addImage = { raw: String ->
       val clean = unescapeHtmlAndJsonUrl(raw)
-      val isStatic = clean.contains("static.cdninstagram.com") || clean.contains("/rsrc.php/")
-      if (clean.startsWith("https://") && !isStatic && seenUrls.add(clean)) {
+      val lower = clean.lowercase(Locale.US)
+      val isJunk =
+        lower.contains("static.cdninstagram.com") ||
+        lower.contains("/rsrc.php/") ||
+        lower.contains("s150x150") ||
+        lower.contains("p150x150") ||
+        lower.contains("s320x320")
+      if (clean.startsWith("https://") && !isJunk && seenUrls.add(clean)) {
         if (thumb == null) thumb = clean
         val ext = when {
-          clean.lowercase(Locale.US).contains(".webp") -> "webp"
-          clean.lowercase(Locale.US).contains(".png") -> "png"
+          lower.contains(".webp") -> "webp"
+          lower.contains(".png") -> "png"
           else -> "jpg"
         }
         val m = Arguments.createMap().apply {
@@ -386,57 +517,76 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       }
     }
 
-    // 1) Parse structured contextJSON (gives EVERY carousel slide + full-res display_resources + video_url!)
-    val ctxMatcher = EMBED_CONTEXT_RE.matcher(html)
-    if (ctxMatcher.find()) {
-      try {
-        val escaped = ctxMatcher.group(1).orEmpty()
-        val unescaped = JSONObject("{\"v\":\"$escaped\"}").getString("v")
-        val ctx = JSONObject(unescaped)
-        val media = ctx.optJSONObject("gql_data")?.optJSONObject("shortcode_media")
-        if (media != null) {
-          uploader = media.optJSONObject("owner")?.optString("username")?.takeIf { it.isNotBlank() }
-          val capEdges = media.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")
-          if (capEdges != null && capEdges.length() > 0) {
-            title = capEdges.optJSONObject(0)?.optJSONObject("node")?.optString("text")?.take(120)
-          }
+    for (embedUrl in embedCandidates) {
+      val html = fetchText(embedUrl, "https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie) ?: continue
 
-          val sidecar = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
-          if (sidecar != null && sidecar.length() > 0) {
-            for (i in 0 until sidecar.length()) {
-              val node = sidecar.optJSONObject(i)?.optJSONObject("node") ?: continue
-              val vUrl = node.optString("video_url", "")
-              if (node.optBoolean("is_video", false) && vUrl.startsWith("https://")) {
-                addVideo(vUrl)
-              } else {
-                bestImageFromNode(node)?.let { addImage(it) }
+      // 1) Parse structured contextJSON safely with O(n) scanner (no regex backtracking!)
+      val escapedCtx = extractJsonStringAfterKey(html, "\"contextJSON\"")
+      if (escapedCtx != null) {
+        try {
+          val unescaped = JSONObject("{\"v\":\"$escapedCtx\"}").getString("v")
+          val ctx = JSONObject(unescaped)
+          val media = ctx.optJSONObject("gql_data")?.optJSONObject("shortcode_media")
+          if (media != null) {
+            if (uploader == null) {
+              uploader = media.optJSONObject("owner")?.optString("username")?.takeIf { it.isNotBlank() }
+            }
+            if (title == null) {
+              val capEdges = media.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")
+              if (capEdges != null && capEdges.length() > 0) {
+                title = capEdges.optJSONObject(0)?.optJSONObject("node")?.optString("text")?.take(120)
               }
             }
-          } else {
-            val vUrl = media.optString("video_url", "")
-            if (media.optBoolean("is_video", false) && vUrl.startsWith("https://")) {
-              addVideo(vUrl)
-              bestImageFromNode(media)?.let { thumb = unescapeHtmlAndJsonUrl(it) }
+
+            val sidecar = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+            if (sidecar != null && sidecar.length() > 0) {
+              for (i in 0 until sidecar.length()) {
+                val node = sidecar.optJSONObject(i)?.optJSONObject("node") ?: continue
+                val vUrl = node.optString("video_url", "")
+                if (node.optBoolean("is_video", false) && vUrl.startsWith("https://")) {
+                  addVideo(vUrl)
+                } else {
+                  bestImageFromNode(node)?.let { addImage(it) }
+                }
+              }
             } else {
-              bestImageFromNode(media)?.let { addImage(it) }
+              val vUrl = media.optString("video_url", "")
+              if (media.optBoolean("is_video", false) && vUrl.startsWith("https://")) {
+                addVideo(vUrl)
+                bestImageFromNode(media)?.let { thumb = unescapeHtmlAndJsonUrl(it) }
+              } else {
+                bestImageFromNode(media)?.let { addImage(it) }
+              }
             }
           }
+        } catch (_: Exception) {
         }
-      } catch (_: Exception) {
       }
+
+      // 2) Fallback regexes on embed HTML
+      if (formats.size() == 0) {
+        val vMatch = EMBED_VIDEO_RE.matcher(html)
+        while (vMatch.find()) addVideo(vMatch.group(1).orEmpty())
+        val jvMatch = VIDEO_URL_RE.matcher(html)
+        while (jvMatch.find()) addVideo(jvMatch.group(1).orEmpty())
+      }
+      if (formats.size() == 0) {
+        val eImg = EMBED_IMG_RE.matcher(html)
+        while (eImg.find()) addImage(eImg.group(1).orEmpty())
+        val dImg = DISPLAY_URL_RE.matcher(html)
+        while (dImg.find()) addImage(dImg.group(1).orEmpty())
+      }
+      if (formats.size() == 0) {
+        val scImg = SCONTENT_IMG_RE.matcher(html)
+        while (scImg.find() && idx < 15) addImage(scImg.group(0).orEmpty())
+      }
+
+      if (formats.size() > 0) break
     }
 
-    // 2) Fallback regexes on embed HTML if contextJSON changed
-    val vMatch = EMBED_VIDEO_RE.matcher(html)
-    while (vMatch.find()) addVideo(vMatch.group(1).orEmpty())
-    val jvMatch = VIDEO_URL_RE.matcher(html)
-    while (jvMatch.find()) addVideo(jvMatch.group(1).orEmpty())
-
-    if (formats.size() == 0) {
-      val eImg = EMBED_IMG_RE.matcher(html)
-      while (eImg.find()) addImage(eImg.group(1).orEmpty())
-      val dImg = DISPLAY_URL_RE.matcher(html)
-      while (dImg.find()) addImage(dImg.group(1).orEmpty())
+    // 3) Extra fast public single-photo fallback (`/p/<CODE>/media/?size=l`)
+    if (formats.size() == 0 && !isReel) {
+      resolveInstagramMediaRedirect(shortcode, authCookie)?.let { addImage(it) }
     }
 
     if (formats.size() == 0) return null
@@ -956,9 +1106,10 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         "download:${PROG_PREFIX}%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
       )
       addOption("--socket-timeout", "10")
+      addOption("--force-ipv4")
       addOption("--retries", "2")
       addOption("--fragment-retries", "2")
-      addOption("--concurrent-fragments", "16")
+      addOption("--concurrent-fragments", "8")
       addOption("--buffer-size", "256K")
       addOption("--no-check-formats")
       addOption("--extractor-retries", "1")
@@ -1108,9 +1259,21 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       val extractId = "extract_${sha256Hex(url).take(12)}_${System.currentTimeMillis()}"
       var cookiesFile: File? = null
       try {
-        val safeUrl = validateHttpUrl(url)
+        var safeUrl = validateHttpUrl(url)
         ensureInitialized()
         activeExtractIds.add(extractId)
+
+        // Resolve mobile app `/share/` redirects (Instagram / Facebook / TikTok short links) so shortcode matching works!
+        val lowerInit = safeUrl.lowercase(Locale.US)
+        if (
+          lowerInit.contains("/share/") ||
+          lowerInit.contains("vm.tiktok.com") ||
+          lowerInit.contains("vt.tiktok.com") ||
+          lowerInit.contains("tiktok.com/t/") ||
+          lowerInit.contains("fb.watch/")
+        ) {
+          safeUrl = resolveRedirectUrl(safeUrl)
+        }
 
         val isInsta = isInstagramUrl(safeUrl)
         val isFb = isFacebookUrl(safeUrl)
@@ -1125,8 +1288,8 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
             ?: extractInstagramFallbackFromHtml(safeUrl, authCookie)
         }
 
-        // For Instagram photo/carousel posts (`/p/`), try the fast public embed endpoint FIRST (much faster than Python yt-dlp!).
-        if (isInsta && safeUrl.lowercase(Locale.US).contains("/p/")) {
+        // For Instagram photo/carousel posts (`/p/`, `/tv/`), try the fast public embed endpoint FIRST (< 1s, zero Python!).
+        if (isInsta && (safeUrl.lowercase(Locale.US).contains("/p/") || safeUrl.lowercase(Locale.US).contains("/tv/"))) {
           val fastEmbed = extractInstagramEmbed(safeUrl, authCookie)
           if (fastEmbed != null) {
             promise.resolve(fastEmbed)
@@ -1140,6 +1303,7 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           if (!isInsta) {
             addOption("--no-playlist")
           }
+          addOption("--force-ipv4")
           addOption("--no-warnings")
           addOption("--no-progress")
           addOption("--no-check-formats")
@@ -1330,15 +1494,36 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           val msg = firstErr.message?.lowercase(Locale.US).orEmpty()
 
           if (isYt && (msg.contains("403") || msg.contains("forbidden") || msg.contains("requested format is not available") || msg.contains("sabr"))) {
-            // Automatic YouTube 403 recovery: try alternate clients cleanly without cookies.
-            val fallbackVideoFmt = if (isAudioOnly) "bestaudio/best" else "bv*[height<=1080]+ba/b[height<=1080]/b"
+            val h = extractHeightHint(formatSelector)
+            val fallbackVideoFmt = if (isAudioOnly) {
+              "bestaudio/best"
+            } else if (h != null) {
+              "bv*[height<=$h]+ba/b[height<=$h]/b"
+            } else {
+              "bv*[height<=1080]+ba/b[height<=1080]/b"
+            }
             try {
               emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
-              runOnce(false, "android,ios", fallbackVideoFmt)
+              runOnce(false, "android_vr,tv", fallbackVideoFmt)
             } catch (secondErr: Exception) {
               if (isCancelledErr(secondErr)) throw secondErr
-              emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
-              runOnce(false, "tv_embedded,mweb,web_safari", if (isAudioOnly) "bestaudio/best" else "b[ext=mp4]/b")
+              try {
+                emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
+                runOnce(false, "mweb,web_safari,ios", if (isAudioOnly) "bestaudio/best" else "b[ext=mp4]/b")
+              } catch (thirdErr: Exception) {
+                if (isCancelledErr(thirdErr)) throw thirdErr
+                // Last resort: update yt-dlp once and retry with fresh YouTube extractor!
+                emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Updating engine…")
+                try {
+                  YoutubeDL.getInstance().updateYoutubeDL(reactContext.applicationContext, UpdateChannel.STABLE)
+                  reactContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(PREF_LAST_UPDATE_MS, System.currentTimeMillis())
+                    .apply()
+                } catch (_: Exception) {
+                }
+                runOnce(false, null, fallbackVideoFmt)
+              }
             }
           } else if (preferAria2c) {
             emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying download…")

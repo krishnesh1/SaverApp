@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   BackHandler,
   FlatList,
@@ -53,7 +54,6 @@ import {
   buildDirectImageOptions,
   buildDirectVideoOptions,
   buildOptions,
-  buildQuickOptions,
   type Option,
 } from './options';
 
@@ -132,6 +132,7 @@ export default function BrowserScreen({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [mediaTab, setMediaTab] = useState<'video' | 'audio' | 'image'>('video');
   const [extractError, setExtractError] = useState<string | null>(null);
+  const [extracting, setExtracting] = useState(false);
   const [loginPrompt, setLoginPrompt] = useState<{ loggedIn: boolean; message: string } | null>(null);
   const [sheetUrl, setSheetUrl] = useState('');
   const [sheetTitle, setSheetTitle] = useState('');
@@ -299,6 +300,7 @@ export default function BrowserScreen({
       if (!forceRefresh) {
         const cached = getCachedExtract(targetUrl);
         if (cached) {
+          setExtracting(false);
           setExtractData(cached);
           const hasOnlyImages =
             cached.formats.length > 0 && cached.formats.every((f) => f.is_image);
@@ -313,6 +315,7 @@ export default function BrowserScreen({
       }
 
       if (isUnsupportedFeedUrl(targetUrl)) {
+        setExtracting(false);
         const direct = buildDirectVideoOptions(domVideos, targetUrl, authHeaders);
         setExtractData(null);
         if (direct.length > 0) {
@@ -327,15 +330,16 @@ export default function BrowserScreen({
 
       // On photo-only posts with DOM images already captured, skip useless yt-dlp call!
       if (!videoPlayingSnapshot && isPhotoCapablePostUrl(targetUrl) && builtDomImages.length > 0 && !/\/(?:reel|reels)\//i.test(targetUrl)) {
+        setExtracting(false);
         setExtractData(null);
         setMediaTab('image');
         return;
       }
 
-      // Immediately show the single clean quality list (no background loading spinner below it!).
       setExtractData(null);
+      setExtracting(true);
 
-      // Silently populate exact sizes/codecs if not already cached.
+      // Fetch real available qualities / photos (never hardcoded fake presets).
       void extractLink(targetUrl, { forceRefresh })
         .then((result) => {
           if (fetchTokenRef.current !== token) return;
@@ -364,8 +368,13 @@ export default function BrowserScreen({
                 : 'This is a private account post. Log in to Instagram with an account that follows this profile to continue.',
             });
             setExtractError(err?.message ?? 'Login required to view this private post.');
-          } else if (err?.message && targetUrl.toLowerCase().includes('instagram.com')) {
-            setExtractError(err.message);
+          } else {
+            setExtractError(err?.message ?? 'Could not load downloadable media for this page.');
+          }
+        })
+        .finally(() => {
+          if (fetchTokenRef.current === token) {
+            setExtracting(false);
           }
         });
     },
@@ -427,11 +436,8 @@ export default function BrowserScreen({
     if (domImageOptions.length > 0 && isPhotoCapablePostUrl(sheetUrl) && !isVideoPlaying && !/\/(?:reel|reels)\//i.test(sheetUrl)) {
       return domImageOptions;
     }
-    if (sheetUrl && !isUnsupportedFeedUrl(sheetUrl) && !loginPrompt) {
-      return [...buildQuickOptions(sheetUrl, useOnDevice), ...domImageOptions];
-    }
     return domImageOptions;
-  }, [extractData, sheetUrl, directFallbackOptions, domImageOptions, useOnDevice, isVideoPlaying, loginPrompt]);
+  }, [extractData, sheetUrl, directFallbackOptions, domImageOptions, useOnDevice, isVideoPlaying]);
 
   const videoOptions = useMemo(() => allOptions.filter((o) => o.kind === 'video'), [allOptions]);
   const audioOptions = useMemo(() => allOptions.filter((o) => o.kind === 'audio'), [allOptions]);
@@ -681,7 +687,14 @@ export default function BrowserScreen({
               </Pressable>
             </View>
 
-            {loginPrompt && allOptions.length === 0 ? (
+            {extracting && allOptions.length === 0 ? (
+              <View style={styles.centerState}>
+                <ActivityIndicator size="small" color={theme.accent} />
+                <Text style={[styles.errorText, { color: theme.textSecondary }]}>
+                  Detecting available qualities…
+                </Text>
+              </View>
+            ) : loginPrompt && allOptions.length === 0 ? (
               <View style={styles.centerState}>
                 <View
                   style={[

@@ -11,7 +11,7 @@ export function normalizeBrowserInput(raw: string): string {
 const VIDEO_URL_PATTERNS: RegExp[] = [
   /youtube\.com\/(?:watch|shorts\/|live\/)/i,
   /youtu\.be\/[A-Za-z0-9_-]+/i,
-  /instagram\.com\/(?:reel|reels|p|tv|stories)\//i,
+  /instagram\.com\/(?:reel|reels|p|tv|stories|share)\//i,
   /(?:tiktok\.com\/.*\/video\/\d+|(?:vm|vt)\.tiktok\.com\/|tiktok\.com\/t\/)/i,
   /(?:facebook\.com|m\.facebook\.com|web\.facebook\.com)\/(?:watch|reel|videos|share\/[vrp]|photo|story\.php)/i,
   /fb\.watch\//i,
@@ -130,7 +130,7 @@ export function isUnsupportedFeedUrl(rawUrl: string): boolean {
 
 export function isInstagramPostUrl(rawUrl: string): boolean {
   if (!rawUrl) return false;
-  return /instagram\.com\/(?:p|tv|stories|reel|reels)\//i.test(rawUrl);
+  return /instagram\.com\/(?:p|tv|stories|reel|reels|share)\//i.test(rawUrl);
 }
 
 export function isPhotoCapablePostUrl(rawUrl: string): boolean {
