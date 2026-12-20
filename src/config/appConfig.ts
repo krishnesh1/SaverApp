@@ -1,6 +1,6 @@
 export const APP_CONFIG = {
   /** Fallback version string synced with android/app/build.gradle and app.json. */
-  appVersion: '1.0.3',
+  appVersion: '1.0.4',
 
   /** Public GitHub Releases API endpoint for mandatory in-app update checks. */
   githubReleasesApiUrl: 'https://api.github.com/repos/krishnesh1/SaverApp/releases/latest',

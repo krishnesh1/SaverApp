@@ -4,7 +4,7 @@
   "expo": {
     "name": "SaverApp",
     "slug": "saverapp",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "scheme": "saverapp",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
