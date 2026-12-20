@@ -54,6 +54,8 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     private const val PROG_PREFIX = "SAVER_PROG:"
     private const val DEFAULT_MOBILE_UA =
       "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private const val DEFAULT_DESKTOP_UA =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private val YTDLP_PROG_RE = Pattern.compile(
       "\\[download\\]\\s+([0-9]+(?:\\.[0-9]+)?)%\\s+of\\s+~?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*([KMG]?i?B)(?:\\s+at\\s+([0-9]+(?:\\.[0-9]+)?\\s*[KMG]?i?B/s))?(?:\\s+ETA\\s+([0-9:]+))?",
       Pattern.CASE_INSENSITIVE,
@@ -77,6 +79,27 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     )
     private val DISPLAY_URL_RE = Pattern.compile("\"display_url\"\\s*:\\s*\"(https:[^\"]+)\"")
     private val VIDEO_URL_RE = Pattern.compile("\"video_url\"\\s*:\\s*\"(https:[^\"]+)\"")
+    private val IG_SHORTCODE_RE = Pattern.compile(
+      "instagram\\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)",
+      Pattern.CASE_INSENSITIVE,
+    )
+    private val EMBED_IMG_RE = Pattern.compile(
+      "<img[^>]+class=[\"'][^\"']*EmbeddedMediaImage[^\"']*[\"'][^>]+src=[\"']([^\"']+)[\"']",
+      Pattern.CASE_INSENSITIVE,
+    )
+    private val EMBED_VIDEO_RE = Pattern.compile(
+      "<video[^>]+src=[\"'](https:[^\"']+)[\"']",
+      Pattern.CASE_INSENSITIVE,
+    )
+    private val EMBED_CONTEXT_RE = Pattern.compile(
+      "\"contextJSON\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"",
+    )
+    private val FB_VIDEO_URL_RE = Pattern.compile(
+      "\"(?:browser_native_hd_url|browser_native_sd_url|playable_url_quality_hd|playable_url|hd_src_no_ratelimit|hd_src|sd_src)\"\\s*:\\s*\"(https:[^\"]+)\"",
+    )
+    private val FB_IMG_URL_RE = Pattern.compile(
+      "\"image\"\\s*:\\s*\\{\\s*\"uri\"\\s*:\\s*\"(https:[^\"]+)\"",
+    )
   }
 
   override fun getName(): String = "SaverYoutubeDL"
@@ -119,6 +142,45 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     return host.contains("instagram.com") || host.contains("instagr.am")
   }
 
+  private fun isTikTokUrl(url: String): Boolean {
+    val host = Uri.parse(url).host?.lowercase().orEmpty()
+    return host.contains("tiktok.com")
+  }
+
+  private fun isFacebookUrl(url: String): Boolean {
+    val host = Uri.parse(url).host?.lowercase().orEmpty()
+    return host.contains("facebook.com") || host.contains("fb.watch") || host.contains("fb.com")
+  }
+
+  private fun extractCookieValue(cookieStr: String?, name: String): String? {
+    if (cookieStr.isNullOrBlank()) return null
+    for (pair in cookieStr.split(";")) {
+      val eq = pair.indexOf('=')
+      if (eq <= 0) continue
+      if (pair.substring(0, eq).trim() == name) {
+        val v = pair.substring(eq + 1).trim()
+        return v.takeIf { it.isNotEmpty() && it != "\"\"" }
+      }
+    }
+    return null
+  }
+
+  private fun hasAuthCookieForInstagram(cookieStr: String?): Boolean =
+    extractCookieValue(cookieStr, "sessionid") != null
+
+  private fun hasAuthCookieForUrl(url: String, cookieStr: String?): Boolean {
+    if (cookieStr.isNullOrBlank()) return false
+    // NEVER send WebView cookies to YouTube — triggers PO-token HTTP 403 Forbidden!
+    if (isYouTubeUrl(url)) return false
+    if (isInstagramUrl(url)) return hasAuthCookieForInstagram(cookieStr)
+    if (isFacebookUrl(url)) return extractCookieValue(cookieStr, "c_user") != null
+    if (isTikTokUrl(url)) {
+      return extractCookieValue(cookieStr, "sessionid") != null ||
+        extractCookieValue(cookieStr, "sid_tt") != null
+    }
+    return true
+  }
+
   private fun rootCookieDomain(host: String): String {
     val clean = host.lowercase(Locale.US).removePrefix("www.").removePrefix("m.")
     val parts = clean.split(".")
@@ -135,6 +197,11 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       if (isInstagramUrl(url)) {
         candidates.add("https://www.instagram.com/")
         candidates.add("https://instagram.com/")
+      } else if (isFacebookUrl(url)) {
+        candidates.add("https://www.facebook.com/")
+        candidates.add("https://m.facebook.com/")
+      } else if (isTikTokUrl(url)) {
+        candidates.add("https://www.tiktok.com/")
       } else if (host.isNotBlank()) {
         candidates.add("https://$host/")
       }
@@ -154,13 +221,11 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
-  private fun hasAuthCookieForInstagram(cookieStr: String?): Boolean {
-    if (cookieStr.isNullOrBlank()) return false
-    return cookieStr.contains("sessionid=")
-  }
-
   private fun writeTempNetscapeCookiesFile(url: String): File? {
     val cookieStr = getCookieStringForUrl(url) ?: return null
+    // Only write cookies when the user is ACTUALLY authenticated for this site.
+    // Sending anonymous tracking cookies (e.g. csrftoken/mid) causes login walls on PUBLIC posts!
+    if (!hasAuthCookieForUrl(url, cookieStr)) return null
     val host = Uri.parse(url).host ?: return null
     val domain = rootCookieDomain(host)
     val expiry = (System.currentTimeMillis() / 1000L) + 60L * 60L * 24L * 30L
@@ -192,6 +257,8 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     return raw
       .replace("\\u0026", "&")
       .replace("\\u002F", "/")
+      .replace("\\u002f", "/")
+      .replace("\\\\/", "/")
       .replace("\\/", "/")
       .replace("&amp;", "&")
       .replace("&#x26;", "&")
@@ -199,113 +266,25 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       .trim()
   }
 
-  private fun extractInstagramFallbackFromHtml(url: String, cookieStr: String?): WritableMap? {
+  private fun fetchText(targetUrl: String, referer: String, userAgent: String, cookieStr: String?): String? {
     var conn: HttpURLConnection? = null
     return try {
-      conn = (URL(url).openConnection() as HttpURLConnection).apply {
+      conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
-        connectTimeout = 10_000
-        readTimeout = 12_000
+        connectTimeout = 9_000
+        readTimeout = 11_000
         instanceFollowRedirects = true
-        setRequestProperty("User-Agent", DEFAULT_MOBILE_UA)
+        setRequestProperty("User-Agent", userAgent)
         setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         setRequestProperty("Accept-Language", "en-US,en;q=0.9")
-        setRequestProperty("Referer", "https://www.instagram.com/")
+        setRequestProperty("Referer", referer)
         if (!cookieStr.isNullOrBlank()) {
           setRequestProperty("Cookie", cookieStr)
         }
       }
       val code = conn.responseCode
       if (code < 200 || code >= 300) return null
-      val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-
-      val titleMatcher = OG_TITLE_RE.matcher(html)
-      val title = if (titleMatcher.find()) unescapeHtmlAndJsonUrl(titleMatcher.group(1).orEmpty()) else null
-
-      val formats = Arguments.createArray()
-      val seenUrls = HashSet<String>()
-      var idx = 0
-
-      // 1) Video URLs (private or public reels/posts when HTML embeds them)
-      val addVideo = { raw: String ->
-        val clean = unescapeHtmlAndJsonUrl(raw)
-        if (clean.startsWith("https://") && seenUrls.add(clean)) {
-          val m = Arguments.createMap().apply {
-            putString("format_id", "ig_vid_${++idx}")
-            putString("url", clean)
-            putString("ext", "mp4")
-            putNull("height")
-            putNull("filesize")
-            putBoolean("has_video", true)
-            putBoolean("has_audio", true)
-            putBoolean("is_image", false)
-            putString("note", "Instagram Video")
-            putMap("headers", jsonHeadersToMap(null).apply {
-              putString("Referer", "https://www.instagram.com/")
-              putString("User-Agent", DEFAULT_MOBILE_UA)
-              if (!cookieStr.isNullOrBlank()) putString("Cookie", cookieStr)
-            })
-          }
-          formats.pushMap(m)
-        }
-      }
-
-      val ogVid = OG_VIDEO_RE.matcher(html)
-      while (ogVid.find()) addVideo(ogVid.group(1).orEmpty())
-      val jsonVid = VIDEO_URL_RE.matcher(html)
-      while (jsonVid.find()) addVideo(jsonVid.group(1).orEmpty())
-
-      // 2) High-res photo URLs (display_url for carousel/posts + og:image fallback)
-      val addImage = { raw: String ->
-        val clean = unescapeHtmlAndJsonUrl(raw)
-        val isStaticAsset = clean.contains("static.cdninstagram.com") || clean.contains("/rsrc.php/")
-        if (clean.startsWith("https://") && !isStaticAsset && seenUrls.add(clean)) {
-          val ext = when {
-            clean.lowercase(Locale.US).contains(".webp") -> "webp"
-            clean.lowercase(Locale.US).contains(".png") -> "png"
-            else -> "jpg"
-          }
-          val m = Arguments.createMap().apply {
-            putString("format_id", "ig_img_${++idx}")
-            putString("url", clean)
-            putString("ext", ext)
-            putNull("height")
-            putNull("filesize")
-            putBoolean("has_video", false)
-            putBoolean("has_audio", false)
-            putBoolean("is_image", true)
-            putString("note", "Instagram Photo")
-            putMap("headers", jsonHeadersToMap(null).apply {
-              putString("Referer", "https://www.instagram.com/")
-              putString("User-Agent", DEFAULT_MOBILE_UA)
-              if (!cookieStr.isNullOrBlank()) putString("Cookie", cookieStr)
-            })
-          }
-          formats.pushMap(m)
-        }
-      }
-
-      val jsonImg = DISPLAY_URL_RE.matcher(html)
-      while (jsonImg.find()) addImage(jsonImg.group(1).orEmpty())
-      if (formats.size() == 0) {
-        val ogImg = OG_IMAGE_RE.matcher(html)
-        while (ogImg.find()) addImage(ogImg.group(1).orEmpty())
-      }
-
-      if (formats.size() == 0) return null
-
-      var thumb: String? = null
-      val ogThumb = OG_IMAGE_RE.matcher(html)
-      if (ogThumb.find()) thumb = unescapeHtmlAndJsonUrl(ogThumb.group(1).orEmpty())
-
-      Arguments.createMap().apply {
-        if (!title.isNullOrBlank()) putString("title", title) else putNull("title")
-        if (!thumb.isNullOrBlank()) putString("thumbnail", thumb) else putNull("thumbnail")
-        putNull("duration")
-        putNull("uploader")
-        putBoolean("ip_locked", false)
-        putArray("formats", formats)
-      }
+      conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
     } catch (_: Exception) {
       null
     } finally {
@@ -313,6 +292,329 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         conn?.disconnect()
       } catch (_: Exception) {
       }
+    }
+  }
+
+  private fun makeMediaHeaders(referer: String, userAgent: String, cookieStr: String?): WritableMap {
+    return Arguments.createMap().apply {
+      putString("Referer", referer)
+      putString("User-Agent", userAgent)
+      if (!cookieStr.isNullOrBlank()) putString("Cookie", cookieStr)
+    }
+  }
+
+  private fun bestImageFromNode(node: JSONObject): String? {
+    val resources = node.optJSONArray("display_resources")
+    if (resources != null && resources.length() > 0) {
+      var bestUrl: String? = null
+      var bestWidth = -1
+      for (i in 0 until resources.length()) {
+        val r = resources.optJSONObject(i) ?: continue
+        val src = r.optString("src", "")
+        val w = r.optInt("config_width", 0)
+        if (src.startsWith("https://") && w >= bestWidth) {
+          bestWidth = w
+          bestUrl = src
+        }
+      }
+      if (bestUrl != null) return bestUrl
+    }
+    return node.optString("display_url", "").takeIf { it.startsWith("https://") }
+  }
+
+  /**
+   * Public Instagram embed fallback (`/embed/captioned/`) — works for PUBLIC photos,
+   * multi-photo carousels (`edge_sidecar_to_children`), and Reels without requiring login!
+   */
+  private fun extractInstagramEmbed(url: String, authCookie: String?): WritableMap? {
+    val scMatcher = IG_SHORTCODE_RE.matcher(url)
+    if (!scMatcher.find()) return null
+    val shortcode = scMatcher.group(1) ?: return null
+    val isReel = url.lowercase(Locale.US).contains("/reel")
+    val embedUrl = "https://www.instagram.com/${if (isReel) "reel" else "p"}/$shortcode/embed/captioned/"
+    val html = fetchText(embedUrl, "https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie) ?: return null
+
+    val formats = Arguments.createArray()
+    val seenUrls = HashSet<String>()
+    var idx = 0
+    var title: String? = null
+    var uploader: String? = null
+    var thumb: String? = null
+
+    val addVideo = { raw: String ->
+      val clean = unescapeHtmlAndJsonUrl(raw)
+      if (clean.startsWith("https://") && seenUrls.add(clean)) {
+        val m = Arguments.createMap().apply {
+          putString("format_id", "ig_emb_vid_${++idx}")
+          putString("url", clean)
+          putString("ext", "mp4")
+          putNull("height")
+          putNull("filesize")
+          putBoolean("has_video", true)
+          putBoolean("has_audio", true)
+          putBoolean("is_image", false)
+          putString("note", "Instagram Video")
+          putMap("headers", makeMediaHeaders("https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie))
+        }
+        formats.pushMap(m)
+      }
+    }
+
+    val addImage = { raw: String ->
+      val clean = unescapeHtmlAndJsonUrl(raw)
+      val isStatic = clean.contains("static.cdninstagram.com") || clean.contains("/rsrc.php/")
+      if (clean.startsWith("https://") && !isStatic && seenUrls.add(clean)) {
+        if (thumb == null) thumb = clean
+        val ext = when {
+          clean.lowercase(Locale.US).contains(".webp") -> "webp"
+          clean.lowercase(Locale.US).contains(".png") -> "png"
+          else -> "jpg"
+        }
+        val m = Arguments.createMap().apply {
+          putString("format_id", "ig_emb_img_${++idx}")
+          putString("url", clean)
+          putString("ext", ext)
+          putNull("height")
+          putNull("filesize")
+          putBoolean("has_video", false)
+          putBoolean("has_audio", false)
+          putBoolean("is_image", true)
+          putString("note", "Instagram Photo")
+          putMap("headers", makeMediaHeaders("https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie))
+        }
+        formats.pushMap(m)
+      }
+    }
+
+    // 1) Parse structured contextJSON (gives EVERY carousel slide + full-res display_resources + video_url!)
+    val ctxMatcher = EMBED_CONTEXT_RE.matcher(html)
+    if (ctxMatcher.find()) {
+      try {
+        val escaped = ctxMatcher.group(1).orEmpty()
+        val unescaped = JSONObject("{\"v\":\"$escaped\"}").getString("v")
+        val ctx = JSONObject(unescaped)
+        val media = ctx.optJSONObject("gql_data")?.optJSONObject("shortcode_media")
+        if (media != null) {
+          uploader = media.optJSONObject("owner")?.optString("username")?.takeIf { it.isNotBlank() }
+          val capEdges = media.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")
+          if (capEdges != null && capEdges.length() > 0) {
+            title = capEdges.optJSONObject(0)?.optJSONObject("node")?.optString("text")?.take(120)
+          }
+
+          val sidecar = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+          if (sidecar != null && sidecar.length() > 0) {
+            for (i in 0 until sidecar.length()) {
+              val node = sidecar.optJSONObject(i)?.optJSONObject("node") ?: continue
+              val vUrl = node.optString("video_url", "")
+              if (node.optBoolean("is_video", false) && vUrl.startsWith("https://")) {
+                addVideo(vUrl)
+              } else {
+                bestImageFromNode(node)?.let { addImage(it) }
+              }
+            }
+          } else {
+            val vUrl = media.optString("video_url", "")
+            if (media.optBoolean("is_video", false) && vUrl.startsWith("https://")) {
+              addVideo(vUrl)
+              bestImageFromNode(media)?.let { thumb = unescapeHtmlAndJsonUrl(it) }
+            } else {
+              bestImageFromNode(media)?.let { addImage(it) }
+            }
+          }
+        }
+      } catch (_: Exception) {
+      }
+    }
+
+    // 2) Fallback regexes on embed HTML if contextJSON changed
+    val vMatch = EMBED_VIDEO_RE.matcher(html)
+    while (vMatch.find()) addVideo(vMatch.group(1).orEmpty())
+    val jvMatch = VIDEO_URL_RE.matcher(html)
+    while (jvMatch.find()) addVideo(jvMatch.group(1).orEmpty())
+
+    if (formats.size() == 0) {
+      val eImg = EMBED_IMG_RE.matcher(html)
+      while (eImg.find()) addImage(eImg.group(1).orEmpty())
+      val dImg = DISPLAY_URL_RE.matcher(html)
+      while (dImg.find()) addImage(dImg.group(1).orEmpty())
+    }
+
+    if (formats.size() == 0) return null
+
+    return Arguments.createMap().apply {
+      putString("title", title?.takeIf { it.isNotBlank() } ?: (uploader?.let { "@$it" } ?: "Instagram Post"))
+      if (!thumb.isNullOrBlank()) putString("thumbnail", thumb) else putNull("thumbnail")
+      putNull("duration")
+      if (!uploader.isNullOrBlank()) putString("uploader", "@$uploader") else putNull("uploader")
+      putBoolean("ip_locked", false)
+      putArray("formats", formats)
+    }
+  }
+
+  private fun extractInstagramFallbackFromHtml(url: String, authCookie: String?): WritableMap? {
+    val html = fetchText(url, "https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie) ?: return null
+
+    val titleMatcher = OG_TITLE_RE.matcher(html)
+    val title = if (titleMatcher.find()) unescapeHtmlAndJsonUrl(titleMatcher.group(1).orEmpty()) else null
+
+    val formats = Arguments.createArray()
+    val seenUrls = HashSet<String>()
+    var idx = 0
+
+    val addVideo = { raw: String ->
+      val clean = unescapeHtmlAndJsonUrl(raw)
+      if (clean.startsWith("https://") && seenUrls.add(clean)) {
+        val m = Arguments.createMap().apply {
+          putString("format_id", "ig_vid_${++idx}")
+          putString("url", clean)
+          putString("ext", "mp4")
+          putNull("height")
+          putNull("filesize")
+          putBoolean("has_video", true)
+          putBoolean("has_audio", true)
+          putBoolean("is_image", false)
+          putString("note", "Instagram Video")
+          putMap("headers", makeMediaHeaders("https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie))
+        }
+        formats.pushMap(m)
+      }
+    }
+
+    val ogVid = OG_VIDEO_RE.matcher(html)
+    while (ogVid.find()) addVideo(ogVid.group(1).orEmpty())
+    val jsonVid = VIDEO_URL_RE.matcher(html)
+    while (jsonVid.find()) addVideo(jsonVid.group(1).orEmpty())
+
+    val addImage = { raw: String ->
+      val clean = unescapeHtmlAndJsonUrl(raw)
+      val isStaticAsset = clean.contains("static.cdninstagram.com") || clean.contains("/rsrc.php/")
+      if (clean.startsWith("https://") && !isStaticAsset && seenUrls.add(clean)) {
+        val ext = when {
+          clean.lowercase(Locale.US).contains(".webp") -> "webp"
+          clean.lowercase(Locale.US).contains(".png") -> "png"
+          else -> "jpg"
+        }
+        val m = Arguments.createMap().apply {
+          putString("format_id", "ig_img_${++idx}")
+          putString("url", clean)
+          putString("ext", ext)
+          putNull("height")
+          putNull("filesize")
+          putBoolean("has_video", false)
+          putBoolean("has_audio", false)
+          putBoolean("is_image", true)
+          putString("note", "Instagram Photo")
+          putMap("headers", makeMediaHeaders("https://www.instagram.com/", DEFAULT_DESKTOP_UA, authCookie))
+        }
+        formats.pushMap(m)
+      }
+    }
+
+    val jsonImg = DISPLAY_URL_RE.matcher(html)
+    while (jsonImg.find()) addImage(jsonImg.group(1).orEmpty())
+    if (formats.size() == 0) {
+      val ogImg = OG_IMAGE_RE.matcher(html)
+      while (ogImg.find()) addImage(ogImg.group(1).orEmpty())
+    }
+
+    if (formats.size() == 0) return null
+
+    var thumb: String? = null
+    val ogThumb = OG_IMAGE_RE.matcher(html)
+    if (ogThumb.find()) thumb = unescapeHtmlAndJsonUrl(ogThumb.group(1).orEmpty())
+
+    return Arguments.createMap().apply {
+      if (!title.isNullOrBlank()) putString("title", title) else putNull("title")
+      if (!thumb.isNullOrBlank()) putString("thumbnail", thumb) else putNull("thumbnail")
+      putNull("duration")
+      putNull("uploader")
+      putBoolean("ip_locked", false)
+      putArray("formats", formats)
+    }
+  }
+
+  /** Fallback extractor for Facebook photos, Reels, and watch videos by link. */
+  private fun extractFacebookFallbackFromHtml(url: String, authCookie: String?): WritableMap? {
+    val html = fetchText(url, "https://www.facebook.com/", DEFAULT_DESKTOP_UA, authCookie) ?: return null
+
+    val titleMatcher = OG_TITLE_RE.matcher(html)
+    val title = if (titleMatcher.find()) unescapeHtmlAndJsonUrl(titleMatcher.group(1).orEmpty()) else null
+
+    val formats = Arguments.createArray()
+    val seenUrls = HashSet<String>()
+    var idx = 0
+
+    val addVideo = { raw: String ->
+      val clean = unescapeHtmlAndJsonUrl(raw)
+      if (clean.startsWith("https://") && seenUrls.add(clean)) {
+        val m = Arguments.createMap().apply {
+          putString("format_id", "fb_vid_${++idx}")
+          putString("url", clean)
+          putString("ext", "mp4")
+          putNull("height")
+          putNull("filesize")
+          putBoolean("has_video", true)
+          putBoolean("has_audio", true)
+          putBoolean("is_image", false)
+          putString("note", "Facebook Video")
+          putMap("headers", makeMediaHeaders("https://www.facebook.com/", DEFAULT_DESKTOP_UA, authCookie))
+        }
+        formats.pushMap(m)
+      }
+    }
+
+    val ogVid = OG_VIDEO_RE.matcher(html)
+    while (ogVid.find()) addVideo(ogVid.group(1).orEmpty())
+    val jsonVid = FB_VIDEO_URL_RE.matcher(html)
+    while (jsonVid.find()) addVideo(jsonVid.group(1).orEmpty())
+
+    val addImage = { raw: String ->
+      val clean = unescapeHtmlAndJsonUrl(raw)
+      val isBad = clean.contains("static.xx.fbcdn.net") || clean.contains("/rsrc.php/") || clean.contains("facebook.com/images/")
+      if (clean.startsWith("https://") && !isBad && seenUrls.add(clean)) {
+        val ext = when {
+          clean.lowercase(Locale.US).contains(".webp") -> "webp"
+          clean.lowercase(Locale.US).contains(".png") -> "png"
+          else -> "jpg"
+        }
+        val m = Arguments.createMap().apply {
+          putString("format_id", "fb_img_${++idx}")
+          putString("url", clean)
+          putString("ext", ext)
+          putNull("height")
+          putNull("filesize")
+          putBoolean("has_video", false)
+          putBoolean("has_audio", false)
+          putBoolean("is_image", true)
+          putString("note", "Facebook Photo")
+          putMap("headers", makeMediaHeaders("https://www.facebook.com/", DEFAULT_DESKTOP_UA, authCookie))
+        }
+        formats.pushMap(m)
+      }
+    }
+
+    if (formats.size() == 0) {
+      val jsonImg = FB_IMG_URL_RE.matcher(html)
+      while (jsonImg.find() && idx < 10) addImage(jsonImg.group(1).orEmpty())
+      if (formats.size() == 0) {
+        val ogImg = OG_IMAGE_RE.matcher(html)
+        while (ogImg.find()) addImage(ogImg.group(1).orEmpty())
+      }
+    }
+
+    if (formats.size() == 0) return null
+
+    var thumb: String? = null
+    val ogThumb = OG_IMAGE_RE.matcher(html)
+    if (ogThumb.find()) thumb = unescapeHtmlAndJsonUrl(ogThumb.group(1).orEmpty())
+
+    return Arguments.createMap().apply {
+      putString("title", title?.takeIf { it.isNotBlank() } ?: "Facebook Post")
+      if (!thumb.isNullOrBlank()) putString("thumbnail", thumb) else putNull("thumbnail")
+      putNull("duration")
+      putNull("uploader")
+      putBoolean("ip_locked", false)
+      putArray("formats", formats)
     }
   }
 
@@ -634,18 +936,11 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     isAudioOnly: Boolean,
     audioFormat: String?,
     useAria2c: Boolean,
-    infoJsonFile: File?,
     cookiesFile: File?,
+    ytClientArg: String? = null,
+    overrideFormat: String? = null,
   ): YoutubeDLRequest {
-    val request = if (infoJsonFile != null) {
-      YoutubeDLRequest(emptyList<String>()).apply {
-        addOption("--load-info-json", infoJsonFile.absolutePath)
-      }
-    } else {
-      YoutubeDLRequest(safeUrl)
-    }
-
-    request.apply {
+    return YoutubeDLRequest(safeUrl).apply {
       addOption("-o", outputTemplate)
       addOption("--no-playlist")
       addOption("--no-warnings")
@@ -660,33 +955,37 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         "--progress-template",
         "download:${PROG_PREFIX}%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
       )
-      addOption("--socket-timeout", "15")
-      addOption("--retries", "3")
-      addOption("--fragment-retries", "3")
-      addOption("--concurrent-fragments", "8")
+      addOption("--socket-timeout", "10")
+      addOption("--retries", "2")
+      addOption("--fragment-retries", "2")
+      addOption("--concurrent-fragments", "16")
       addOption("--buffer-size", "256K")
       addOption("--no-check-formats")
       addOption("--extractor-retries", "1")
-      if (isYouTubeUrl(safeUrl) && infoJsonFile == null) {
-        addOption("--extractor-args", "youtube:skip=translated_subs")
+      if (isYouTubeUrl(safeUrl)) {
+        val args = if (!ytClientArg.isNullOrBlank()) {
+          "youtube:player_client=$ytClientArg;skip=translated_subs"
+        } else {
+          "youtube:skip=translated_subs"
+        }
+        addOption("--extractor-args", args)
       }
 
       if (useAria2c) {
-        // Scope aria2c strictly to http/https so HLS/DASH manifests use yt-dlp's native fragment engine.
         addOption("--downloader", "http:libaria2c.so")
         addOption("--downloader", "https:libaria2c.so")
         addOption(
           "--downloader-args",
-          "aria2c:-x 8 -s 8 -j 8 -k 1M --file-allocation=none --max-connection-per-server=8 --min-split-size=1M --summary-interval=1 --console-log-level=notice --show-console-readout=true --enable-color=false --connect-timeout=10 --timeout=15 --max-tries=2 --retry-wait=1",
+          "aria2c:-x 8 -s 8 -j 8 -k 1M --file-allocation=none --max-connection-per-server=8 --min-split-size=1M --summary-interval=1 --console-log-level=notice --show-console-readout=true --enable-color=false --connect-timeout=8 --timeout=15 --max-tries=2 --retry-wait=1",
         )
       } else {
-        // Chunking bypasses YouTube's single-request bandwidth throttle and gives silky-smooth progress.
         addOption("--http-chunk-size", "10M")
       }
 
       if (isAudioOnly) {
         val targetAudio = audioFormat?.lowercase(Locale.US) ?: "mp3"
-        addOption("-f", formatSelector?.takeIf { it.isNotBlank() } ?: "bestaudio/best")
+        val audioSel = overrideFormat ?: formatSelector?.takeIf { it.isNotBlank() } ?: "bestaudio/best"
+        addOption("-f", audioSel)
         when (targetAudio) {
           "mp3" -> {
             addOption("-x")
@@ -700,12 +999,11 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           }
         }
       } else {
-        val selector = formatSelector?.takeIf { it.isNotBlank() } ?: "bv*[height<=1080]+ba/b[height<=1080]/b"
+        val selector = overrideFormat ?: formatSelector?.takeIf { it.isNotBlank() } ?: "bv*[height<=1080]+ba/b[height<=1080]/b"
         addOption("-f", selector)
         addOption("--merge-output-format", "mp4")
       }
     }
-    return request
   }
 
   @ReactMethod
@@ -815,14 +1113,30 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         activeExtractIds.add(extractId)
 
         val isInsta = isInstagramUrl(safeUrl)
-        val cookieStr = getCookieStringForUrl(safeUrl)
-        val isAuthed = !cookieStr.isNullOrBlank() && (!isInsta || hasAuthCookieForInstagram(cookieStr))
+        val isFb = isFacebookUrl(safeUrl)
+        val isYt = isYouTubeUrl(safeUrl)
+        val rawCookies = getCookieStringForUrl(safeUrl)
+        val isAuthed = hasAuthCookieForUrl(safeUrl, rawCookies)
+        val authCookie = if (isAuthed) rawCookies else null
         cookiesFile = writeTempNetscapeCookiesFile(safeUrl)
+
+        val runInstagramFallbacks = {
+          extractInstagramEmbed(safeUrl, authCookie)
+            ?: extractInstagramFallbackFromHtml(safeUrl, authCookie)
+        }
+
+        // For Instagram photo/carousel posts (`/p/`), try the fast public embed endpoint FIRST (much faster than Python yt-dlp!).
+        if (isInsta && safeUrl.lowercase(Locale.US).contains("/p/")) {
+          val fastEmbed = extractInstagramEmbed(safeUrl, authCookie)
+          if (fastEmbed != null) {
+            promise.resolve(fastEmbed)
+            return@execute
+          }
+        }
 
         val request = YoutubeDLRequest(safeUrl).apply {
           addOption("--dump-single-json")
           addOption("--skip-download")
-          // Allow Instagram carousels to return entries instead of failing on single format.
           if (!isInsta) {
             addOption("--no-playlist")
           }
@@ -836,7 +1150,7 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           addOption("--no-write-comments")
           addOption("--socket-timeout", "10")
           addOption("--extractor-retries", "1")
-          if (isYouTubeUrl(safeUrl)) {
+          if (isYt) {
             addOption("--extractor-args", "youtube:skip=translated_subs")
           }
           if (cookiesFile != null && cookiesFile!!.exists()) {
@@ -848,27 +1162,35 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           YoutubeDL.getInstance().execute(request, extractId)
         } catch (ytErr: Exception) {
           val msg = ytErr.message?.lowercase(Locale.US).orEmpty()
-          // On Instagram photo posts or private posts, fall back to HTML meta/JSON extraction (with user's own session cookies).
           if (isInsta) {
-            val fallback = extractInstagramFallbackFromHtml(safeUrl, cookieStr)
+            val fallback = runInstagramFallbacks()
             if (fallback != null) {
               promise.resolve(fallback)
               return@execute
             }
-            if (
-              msg.contains("login") ||
+            val looksPrivate =
               msg.contains("private") ||
-              msg.contains("empty media") ||
-              msg.contains("rate-limit") ||
+              msg.contains("this account is private") ||
+              msg.contains("follow this account")
+            val looksLoginGate =
+              msg.contains("login required") ||
               msg.contains("requested content is not available") ||
-              msg.contains("no video formats")
-            ) {
-              val hint = if (hasAuthCookieForInstagram(cookieStr)) {
-                "Could not access this Instagram post. Make sure your logged-in account follows this private profile, or open the post directly in the Browser tab."
+              msg.contains("empty media")
+            if (looksPrivate || (looksLoginGate && !isAuthed)) {
+              val hint = if (isAuthed) {
+                "Could not access this Instagram post. Make sure your logged-in account follows this private profile."
               } else {
-                "This Instagram post is private or a photo post. Open Instagram in the Browser tab and log in if it's private, then tap Download."
+                "This Instagram post is private or requires login. Open Instagram in the Browser tab to log in if it's private, then try again."
               }
               throw RuntimeException(hint, ytErr)
+            }
+            throw RuntimeException("Could not load this Instagram post. Open it in the Browser tab and tap Save.", ytErr)
+          }
+          if (isFb) {
+            val fbFallback = extractFacebookFallbackFromHtml(safeUrl, authCookie)
+            if (fbFallback != null) {
+              promise.resolve(fbFallback)
+              return@execute
             }
           }
           throw ytErr
@@ -878,23 +1200,36 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         val jsonStart = rawJson.indexOf('{')
         if (jsonStart < 0) {
           if (isInsta) {
-            val fallback = extractInstagramFallbackFromHtml(safeUrl, cookieStr)
+            val fallback = runInstagramFallbacks()
             if (fallback != null) {
               promise.resolve(fallback)
+              return@execute
+            }
+          }
+          if (isFb) {
+            val fbFallback = extractFacebookFallbackFromHtml(safeUrl, authCookie)
+            if (fbFallback != null) {
+              promise.resolve(fbFallback)
               return@execute
             }
           }
           throw RuntimeException("No video metadata returned for this link.")
         }
         val cleanJson = rawJson.substring(jsonStart)
-        saveInfoCache(safeUrl, cleanJson, isAuthed)
         val info = JSONObject(cleanJson)
         val parsedFormats = parseFormats(info)
 
         if (parsedFormats.size() == 0 && isInsta) {
-          val fallback = extractInstagramFallbackFromHtml(safeUrl, cookieStr)
+          val fallback = runInstagramFallbacks()
           if (fallback != null) {
             promise.resolve(fallback)
+            return@execute
+          }
+        }
+        if (parsedFormats.size() == 0 && isFb) {
+          val fbFallback = extractFacebookFallbackFromHtml(safeUrl, authCookie)
+          if (fbFallback != null) {
+            promise.resolve(fbFallback)
             return@execute
           }
         }
@@ -939,11 +1274,10 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         // Kill any competing background extract so this download gets full CPU & network immediately.
         cancelActiveExtractsInternal()
 
-        val cookieStr = getCookieStringForUrl(safeUrl)
-        val isAuthed = !cookieStr.isNullOrBlank() && (!isInstagramUrl(safeUrl) || hasAuthCookieForInstagram(cookieStr))
+        val isYt = isYouTubeUrl(safeUrl)
+        val isTt = isTikTokUrl(safeUrl)
         cookiesFile = writeTempNetscapeCookiesFile(safeUrl)
 
-        val cachedInfo = getFreshInfoCache(safeUrl, isAuthed)
         emitProgressEvent(
           taskId = taskId,
           progress = -1.0,
@@ -952,7 +1286,7 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           bytesTotal = 0L,
           speedText = null,
           phase = "preparing",
-          line = if (cachedInfo != null) "Starting fast download…" else "Connecting…",
+          line = "Fetching stream…",
         )
 
         val cleanDir = outputDir.removePrefix("file://").trimEnd('/')
@@ -964,10 +1298,10 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         val safeBase = baseFileName.replace(Regex("[^\\w\\-]+"), "_").trim('_').take(60).ifEmpty { "video" }
         val outputTemplate = "$cleanDir/$safeBase.%(ext)s"
 
-        // For YouTube, native chunked downloader avoids aria2c throttling/403 restarts and shows smooth live progress.
-        val preferAria2c = aria2cAvailable && !isYouTubeUrl(safeUrl)
+        // Use aria2c for non-YouTube, non-TikTok hosts; YouTube & TikTok work reliably and fast with chunked native yt-dlp.
+        val preferAria2c = aria2cAvailable && !isYt && !isTt
 
-        val runOnce = { useAria: Boolean, infoFile: File? ->
+        val runOnce = { useAria: Boolean, ytClientArg: String?, overrideFmt: String? ->
           val req = buildDownloadRequest(
             safeUrl = safeUrl,
             outputTemplate = outputTemplate,
@@ -975,29 +1309,40 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
             isAudioOnly = isAudioOnly,
             audioFormat = audioFormat,
             useAria2c = useAria,
-            infoJsonFile = infoFile,
             cookiesFile = cookiesFile,
+            ytClientArg = ytClientArg,
+            overrideFormat = overrideFmt,
           )
           YoutubeDL.getInstance().execute(req, taskId) { progress, etaInSeconds, line ->
             parseAndEmitProgress(taskId, progress, etaInSeconds, line)
           }
         }
 
-        try {
-          runOnce(preferAria2c, cachedInfo)
-        } catch (firstErr: Exception) {
-          val msg = firstErr.message?.lowercase(Locale.US).orEmpty()
-          val wasCancelled = msg.contains("cancel") || msg.contains("destroy") || msg.contains("interrupted")
-          if (wasCancelled) throw firstErr
+        val isCancelledErr = { err: Exception ->
+          val m = err.message?.lowercase(Locale.US).orEmpty()
+          m.contains("cancel") || m.contains("destroy") || m.contains("interrupted")
+        }
 
-          if (cachedInfo != null) {
-            // Cached signed URLs may have expired; delete stale info.json and retry fresh once.
-            cachedInfo.delete()
-            emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Refreshing link…")
-            runOnce(false, null)
+        try {
+          runOnce(preferAria2c, null, null)
+        } catch (firstErr: Exception) {
+          if (isCancelledErr(firstErr)) throw firstErr
+          val msg = firstErr.message?.lowercase(Locale.US).orEmpty()
+
+          if (isYt && (msg.contains("403") || msg.contains("forbidden") || msg.contains("requested format is not available") || msg.contains("sabr"))) {
+            // Automatic YouTube 403 recovery: try alternate clients cleanly without cookies.
+            val fallbackVideoFmt = if (isAudioOnly) "bestaudio/best" else "bv*[height<=1080]+ba/b[height<=1080]/b"
+            try {
+              emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
+              runOnce(false, "android,ios", fallbackVideoFmt)
+            } catch (secondErr: Exception) {
+              if (isCancelledErr(secondErr)) throw secondErr
+              emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
+              runOnce(false, "tv_embedded,mweb,web_safari", if (isAudioOnly) "bestaudio/best" else "b[ext=mp4]/b")
+            }
           } else if (preferAria2c) {
-            emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Switching downloader…")
-            runOnce(false, null)
+            emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying download…")
+            runOnce(false, null, null)
           } else {
             throw firstErr
           }
@@ -1040,14 +1385,9 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         val lower = rawMsg.lowercase(Locale.US)
         val friendly = if (
           isInstagramUrl(url) &&
-          (lower.contains("login") ||
-            lower.contains("private") ||
-            lower.contains("empty media") ||
-            lower.contains("rate-limit") ||
-            lower.contains("requested content is not available") ||
-            lower.contains("no video formats"))
+          (lower.contains("private") || lower.contains("login required"))
         ) {
-          "Private account post — log in to Instagram in the Browser tab with an account that follows this profile to continue."
+          "This Instagram post is private. Please log in to Instagram in the Browser tab with an account that follows this profile to continue."
         } else {
           rawMsg
         }

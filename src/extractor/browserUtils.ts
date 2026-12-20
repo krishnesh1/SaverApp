@@ -12,8 +12,8 @@ const VIDEO_URL_PATTERNS: RegExp[] = [
   /youtube\.com\/(?:watch|shorts\/|live\/)/i,
   /youtu\.be\/[A-Za-z0-9_-]+/i,
   /instagram\.com\/(?:reel|reels|p|tv|stories)\//i,
-  /tiktok\.com\/.*\/video\/\d+/i,
-  /(?:facebook\.com|m\.facebook\.com)\/(?:watch|reel|videos|share\/v|share\/r)/i,
+  /(?:tiktok\.com\/.*\/video\/\d+|(?:vm|vt)\.tiktok\.com\/|tiktok\.com\/t\/)/i,
+  /(?:facebook\.com|m\.facebook\.com|web\.facebook\.com)\/(?:watch|reel|videos|share\/[vrp]|photo|story\.php)/i,
   /fb\.watch\//i,
   /(?:x\.com|twitter\.com)\/[^/]+\/status\/\d+/i,
   /vimeo\.com\/\d+/i,
@@ -133,13 +133,24 @@ export function isInstagramPostUrl(rawUrl: string): boolean {
   return /instagram\.com\/(?:p|tv|stories|reel|reels)\//i.test(rawUrl);
 }
 
+export function isPhotoCapablePostUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  return (
+    isInstagramPostUrl(rawUrl) ||
+    /(?:facebook\.com|m\.facebook\.com|web\.facebook\.com)\/(?:photo|share\/p\/|story\.php)/i.test(
+      rawUrl,
+    )
+  );
+}
+
 export function isInstagramUrl(rawUrl: string): boolean {
   if (!rawUrl) return false;
   return /(?:^|\/\/|\.)(?:instagram\.com|instagr\.am)(?:\/|$|\?)/i.test(rawUrl.trim());
 }
 
+// Strict match so public photo/carousel or transient rate-limit errors never falsely claim a post is private.
 const IG_LOGIN_ERROR_RE =
-  /(?:private|log\s*in|logged[\s-]?in|empty media|rate[\s-]?limit|checkpoint|requested content is not available|cookie|authentication|unauthorized|401|no video formats|sign\s*in)/i;
+  /(?:this (?:instagram )?post is private|this account is private|private account|follow this account|follow this profile|log\s*in\s+to\s+instagram|login required)/i;
 
 /** Returns true when an error on an Instagram link indicates a private/login-gated post. */
 export function isInstagramLoginRequiredError(rawUrl: string, errorMessage?: string | null): boolean {
@@ -210,8 +221,8 @@ export const INJECTED_MEDIA_DETECTOR_JS = `
   window.__saverAppDetectorInstalled = true;
 
   var lastPayload = '';
-  var VIDEO_HREF_RE = /(?:youtube\\.com\\/(?:watch\\?.*v=|shorts\\/|live\\/)|youtu\\.be\\/[A-Za-z0-9_-]+|instagram\\.com\\/(?:reel|reels|p|tv)\\/[A-Za-z0-9_-]+|instagram\\.com\\/stories\\/[^/]+\\/\\d+|tiktok\\.com\\/@[^/]+\\/video\\/\\d+|facebook\\.com\\/(?:watch|reel|videos|share\\/[vr])|fb\\.watch\\/|x\\.com\\/[^/]+\\/status\\/\\d+|twitter\\.com\\/[^/]+\\/status\\/\\d+|vimeo\\.com\\/\\d+|dailymotion\\.com\\/video\\/|reddit\\.com\\/r\\/[^/]+\\/comments\\/)/i;
-  var IG_POST_RE = /instagram\\.com\\/(?:p|tv|reel|reels|stories)\\//i;
+  var VIDEO_HREF_RE = /(?:youtube\\.com\\/(?:watch\\?.*v=|shorts\\/|live\\/)|youtu\\.be\\/[A-Za-z0-9_-]+|instagram\\.com\\/(?:reel|reels|p|tv)\\/[A-Za-z0-9_-]+|instagram\\.com\\/stories\\/[^/]+\\/\\d+|tiktok\\.com\\/@[^/]+\\/video\\/\\d+|(?:vm|vt)\\.tiktok\\.com\\/|facebook\\.com\\/(?:watch|reel|videos|share\\/[vrp]|photo)|fb\\.watch\\/|x\\.com\\/[^/]+\\/status\\/\\d+|twitter\\.com\\/[^/]+\\/status\\/\\d+|vimeo\\.com\\/\\d+|dailymotion\\.com\\/video\\/|reddit\\.com\\/r\\/[^/]+\\/comments\\/)/i;
+  var PHOTO_POST_RE = /(?:instagram\\.com\\/(?:p|tv|reel|reels|stories)\\/|facebook\\.com\\/(?:photo|share\\/p\\/|story\\.php))/i;
 
   function pickBestImgUrl(img) {
     try {
@@ -245,7 +256,7 @@ export const INJECTED_MEDIA_DETECTOR_JS = `
     var urls = [];
     var seen = {};
     var href = window.location.href;
-    if (!IG_POST_RE.test(href)) return urls;
+    if (!PHOTO_POST_RE.test(href)) return urls;
 
     var scope = document.querySelector('article') || document.querySelector('main') || document;
     var imgs = scope.querySelectorAll('img');
@@ -256,12 +267,16 @@ export const INJECTED_MEDIA_DETECTOR_JS = `
       var nh = img.naturalHeight || 0;
       var rw = rect ? rect.width : 0;
       var rh = rect ? rect.height : 0;
-      var isBig = (nw >= 280 && nh >= 280) || (rw >= 220 && rh >= 220);
+      var isBig = (nw >= 280 && nh >= 280) || (rw >= 200 && rh >= 200);
       if (!isBig) continue;
 
       var u = pickBestImgUrl(img);
       if (!u) continue;
-      if (u.indexOf('static.cdninstagram.com') >= 0 || u.indexOf('/rsrc.php/') >= 0) continue;
+      if (
+        u.indexOf('static.cdninstagram.com') >= 0 ||
+        u.indexOf('static.xx.fbcdn.net') >= 0 ||
+        u.indexOf('/rsrc.php/') >= 0
+      ) continue;
       // Skip tiny square profile pics that sometimes live in article headers
       if (rw > 0 && rh > 0 && rw < 140 && rh < 140) continue;
       if (!seen[u]) {
@@ -273,12 +288,16 @@ export const INJECTED_MEDIA_DETECTOR_JS = `
     if (urls.length === 0) {
       var og = document.querySelector('meta[property="og:image"]');
       if (og && og.content && /^https:\\/\\//i.test(og.content)) {
-        if (og.content.indexOf('static.cdninstagram.com') < 0 && og.content.indexOf('/rsrc.php/') < 0) {
+        if (
+          og.content.indexOf('static.cdninstagram.com') < 0 &&
+          og.content.indexOf('static.xx.fbcdn.net') < 0 &&
+          og.content.indexOf('/rsrc.php/') < 0
+        ) {
           urls.push(og.content);
         }
       }
     }
-    return urls.slice(0, 12);
+    return urls.slice(0, 20);
   }
 
   function toAbsUrl(href) {

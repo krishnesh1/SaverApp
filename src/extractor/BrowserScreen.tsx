@@ -29,6 +29,7 @@ import {
   RefreshIcon,
   VideoIcon,
 } from '../components/Icons';
+import { PhotoPickerGrid } from '../components/PhotoPickerGrid';
 import { useSettingsStore } from '../config/settingsStore';
 import { enqueueExtractedDownload } from '../downloads/downloadManager';
 import { useAppTheme } from '../theme/theme';
@@ -37,7 +38,7 @@ import {
   INJECTED_MEDIA_DETECTOR_JS,
   INSTAGRAM_LOGIN_URL,
   isInstagramLoginRequiredError,
-  isInstagramPostUrl,
+  isPhotoCapablePostUrl,
   isUnsupportedFeedUrl,
   normalizeBrowserInput,
   normalizeVideoPageUrl,
@@ -213,20 +214,22 @@ export default function BrowserScreen({
       if (report.imageUrls && report.imageUrls.length > 0) {
         detectedImageUrls.current = report.imageUrls;
         setHasDetectedPhoto(true);
-      } else if (!isInstagramPostUrl(report.url)) {
+      } else if (!isPhotoCapablePostUrl(report.url)) {
         detectedImageUrls.current = [];
         setHasDetectedPhoto(false);
       }
 
-      // Silent prefetch while video plays so Save sheet opens with cached info.json ready.
+      // Skip background Python prefetch on YouTube so tapping Download starts immediately with zero CPU contention.
       if (prefetchTimerRef.current) {
         clearTimeout(prefetchTimerRef.current);
         prefetchTimerRef.current = null;
       }
       if (report.isPlaying) {
         const candidate = normalizeVideoPageUrl(report.activeVideoPageUrl || report.url);
+        const isYtCandidate = /youtube\.com|youtu\.be/i.test(candidate);
         if (
           candidate &&
+          !isYtCandidate &&
           !isUnsupportedFeedUrl(candidate) &&
           candidate !== lastPrefetchedUrlRef.current &&
           !getCachedExtract(candidate)
@@ -235,7 +238,6 @@ export default function BrowserScreen({
             lastPrefetchedUrlRef.current = candidate;
             void extractLink(candidate)
               .then((res) => {
-                // If user currently has the sheet open for this exact URL, smoothly swap in exact metadata.
                 setExtractData((prev) => (prev ? prev : res));
               })
               .catch(() => {
@@ -243,7 +245,7 @@ export default function BrowserScreen({
                   lastPrefetchedUrlRef.current = null;
                 }
               });
-          }, 250);
+          }, 300);
         }
       }
     },
@@ -289,7 +291,7 @@ export default function BrowserScreen({
         domImages.length > 0 ? buildDirectImageOptions(domImages, targetUrl, authHeaders) : [];
       if (builtDomImages.length > 0) {
         setDomImageOptions(builtDomImages);
-        if (!videoPlayingSnapshot && isInstagramPostUrl(targetUrl)) {
+        if (!videoPlayingSnapshot && isPhotoCapablePostUrl(targetUrl)) {
           setMediaTab('image');
         }
       }
@@ -323,8 +325,8 @@ export default function BrowserScreen({
         return;
       }
 
-      // On Instagram photo-only posts with DOM images already captured, skip useless yt-dlp call!
-      if (!videoPlayingSnapshot && isInstagramPostUrl(targetUrl) && builtDomImages.length > 0 && !/\/(?:reel|reels)\//i.test(targetUrl)) {
+      // On photo-only posts with DOM images already captured, skip useless yt-dlp call!
+      if (!videoPlayingSnapshot && isPhotoCapablePostUrl(targetUrl) && builtDomImages.length > 0 && !/\/(?:reel|reels)\//i.test(targetUrl)) {
         setExtractData(null);
         setMediaTab('image');
         return;
@@ -372,7 +374,7 @@ export default function BrowserScreen({
 
   const onPressDownloadButton = useCallback(() => {
     const preferredUrl = activeVideoPageUrl.current || currentUrl.current;
-    const isPhotoLikely = !isVideoPlaying && detectedImageUrls.current.length > 0 && isInstagramPostUrl(preferredUrl);
+    const isPhotoLikely = !isVideoPlaying && detectedImageUrls.current.length > 0 && isPhotoCapablePostUrl(preferredUrl);
     setMediaTab(isPhotoLikely ? 'image' : 'video');
     setSheetOpen(true);
     void openSheetForPage(
@@ -422,7 +424,7 @@ export default function BrowserScreen({
     if (directFallbackOptions.length > 0) {
       return [...directFallbackOptions, ...domImageOptions];
     }
-    if (domImageOptions.length > 0 && isInstagramPostUrl(sheetUrl) && !isVideoPlaying && !/\/(?:reel|reels)\//i.test(sheetUrl)) {
+    if (domImageOptions.length > 0 && isPhotoCapablePostUrl(sheetUrl) && !isVideoPlaying && !/\/(?:reel|reels)\//i.test(sheetUrl)) {
       return domImageOptions;
     }
     if (sheetUrl && !isUnsupportedFeedUrl(sheetUrl) && !loginPrompt) {
@@ -453,13 +455,13 @@ export default function BrowserScreen({
         ? audioOptions
         : videoOptions;
 
-  const onDownloadAllPhotos = async () => {
-    if (queueingKey || imageOptions.length === 0) return;
-    setQueueingKey('__all_photos__');
-    const titleForFile = extractData?.title || sheetTitle || 'instagram_photo';
+  const onDownloadPhotos = async (chosen: Option[]) => {
+    if (queueingKey || chosen.length === 0) return;
+    setQueueingKey('__photos__');
+    const titleForFile = extractData?.title || sheetTitle || 'photo';
     try {
       await onBeforeDownload?.();
-      for (const opt of imageOptions) {
+      for (const opt of chosen) {
         await enqueueExtractedDownload({
           url: opt.fromUrl,
           title: titleForFile,
@@ -637,7 +639,7 @@ export default function BrowserScreen({
           style={[styles.webview, { backgroundColor: theme.bg }]}
         />
 
-        {(isVideoPlaying || (hasDetectedPhoto && isInstagramPostUrl(activeUrl))) && (
+        {(isVideoPlaying || (hasDetectedPhoto && isPhotoCapablePostUrl(activeUrl))) && (
           <Pressable
             style={({ pressed }) => [
               styles.fab,
@@ -837,83 +839,60 @@ export default function BrowserScreen({
                   </View>
                 )}
 
-                {effectiveTab === 'image' && imageOptions.length > 1 && (
-                  <Pressable
-                    style={[
-                      styles.retryBtn,
-                      {
-                        backgroundColor: theme.accent,
-                        alignItems: 'center',
-                        marginBottom: 10,
-                      },
-                      !!queueingKey && { opacity: 0.6 },
-                    ]}
-                    onPress={() => void onDownloadAllPhotos()}
-                    disabled={!!queueingKey}
-                  >
-                    <Text style={styles.retryBtnText}>
-                      {queueingKey === '__all_photos__'
-                        ? 'Queueing…'
-                        : `Download All Photos (${imageOptions.length})`}
-                    </Text>
-                  </Pressable>
-                )}
-
-                <FlatList
-                  data={visibleOptions}
-                  keyExtractor={(o) => o.key}
-                  style={styles.optionsList}
-                  renderItem={({ item }) => {
-                    const preferred = isPreferredOption(item, defaultQuality);
-                    return (
-                      <Pressable
-                        style={[
-                          styles.optionRow,
-                          {
-                            backgroundColor: theme.card,
-                            borderColor: preferred ? theme.accentBorder : theme.border,
-                          },
-                          queueingKey === item.key && { borderColor: theme.accent },
-                          !!queueingKey && queueingKey !== item.key && { opacity: 0.45 },
-                        ]}
-                        onPress={() => void onPickOption(item)}
-                        disabled={!!queueingKey}
-                      >
-                        {item.kind === 'image' && (
-                          <Image
-                            source={{
-                              uri: item.fromUrl,
-                              headers: item.headers,
-                            }}
-                            style={[styles.photoThumb, { backgroundColor: theme.surfaceAlt }]}
-                          />
-                        )}
-                        <View style={{ flex: 1 }}>
-                          <View style={styles.optionTitleRow}>
-                            <Text style={[styles.optionLabel, { color: theme.text }]}>
-                              {item.label}
-                            </Text>
-                            {preferred && (
-                              <View style={[styles.prefBadge, { backgroundColor: theme.accentSoft }]}>
-                                <Text style={[styles.prefBadgeText, { color: theme.accentText }]}>
-                                  Default
-                                </Text>
-                              </View>
-                            )}
+                {effectiveTab === 'image' ? (
+                  <PhotoPickerGrid
+                    options={imageOptions}
+                    busy={Boolean(queueingKey)}
+                    onDownload={(selected) => void onDownloadPhotos(selected)}
+                  />
+                ) : (
+                  <FlatList
+                    data={visibleOptions}
+                    keyExtractor={(o) => o.key}
+                    style={styles.optionsList}
+                    renderItem={({ item }) => {
+                      const preferred = isPreferredOption(item, defaultQuality);
+                      return (
+                        <Pressable
+                          style={[
+                            styles.optionRow,
+                            {
+                              backgroundColor: theme.card,
+                              borderColor: preferred ? theme.accentBorder : theme.border,
+                            },
+                            queueingKey === item.key && { borderColor: theme.accent },
+                            !!queueingKey && queueingKey !== item.key && { opacity: 0.45 },
+                          ]}
+                          onPress={() => void onPickOption(item)}
+                          disabled={!!queueingKey}
+                        >
+                          <View style={{ flex: 1 }}>
+                            <View style={styles.optionTitleRow}>
+                              <Text style={[styles.optionLabel, { color: theme.text }]}>
+                                {item.label}
+                              </Text>
+                              {preferred && (
+                                <View style={[styles.prefBadge, { backgroundColor: theme.accentSoft }]}>
+                                  <Text style={[styles.prefBadgeText, { color: theme.accentText }]}>
+                                    Default
+                                  </Text>
+                                </View>
+                              )}
+                            </View>
+                            {item.sub ? (
+                              <Text style={[styles.optionSub, { color: theme.textMuted }]}>
+                                {item.sub}
+                              </Text>
+                            ) : null}
                           </View>
-                          {item.sub ? (
-                            <Text style={[styles.optionSub, { color: theme.textMuted }]}>
-                              {item.sub}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <Text style={[styles.optionAction, { color: theme.accentText }]}>
-                          {queueingKey === item.key ? 'Starting…' : 'Download'}
-                        </Text>
-                      </Pressable>
-                    );
-                  }}
-                />
+                          <Text style={[styles.optionAction, { color: theme.accentText }]}>
+                            {queueingKey === item.key ? 'Starting…' : 'Download'}
+                          </Text>
+                        </Pressable>
+                      );
+                    }}
+                  />
+                )}
               </>
             )}
           </View>

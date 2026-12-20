@@ -441,7 +441,7 @@ async function runYtdlpDownload(item: DownloadItem, token: number) {
         if (isStale() || cancelledIds.has(item.id)) return;
         const isPhaseChange = ev.phase === 'merging' || ev.phase === 'converting' || ev.phase === 'preparing';
         const now = Date.now();
-        if (!isPhaseChange && now - (lastTick.get(item.id) ?? 0) < 250) return;
+        if (!isPhaseChange && now - (lastTick.get(item.id) ?? 0) < 200) return;
         lastTick.set(item.id, now);
 
         const current = store().items.find((i) => i.id === item.id);

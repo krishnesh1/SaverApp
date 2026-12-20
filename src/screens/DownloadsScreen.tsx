@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Animated,
   AppState,
@@ -11,12 +10,10 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as Clipboard from 'expo-clipboard';
 import { initAds, showInterstitialIfDue } from '../ads/adFrequency';
 import { AudioIcon, CheckIcon, PlayIcon, ShareIcon, VideoIcon } from '../components/Icons';
 import { InAppPlayerModal } from '../components/InAppPlayerModal';
@@ -177,7 +174,6 @@ type Props = {
 export default function DownloadsScreen({ onWebpageLink }: Props) {
   const theme = useAppTheme();
   const items = useDownloadStore((s) => s.items);
-  const [link, setLink] = useState('');
   const [busy, setBusy] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [playingItem, setPlayingItem] = useState<DownloadItem | null>(null);
@@ -213,15 +209,6 @@ export default function DownloadsScreen({ onWebpageLink }: Props) {
     }
   }, [items, isPremium]);
 
-  const paste = async () => {
-    try {
-      const text = await Clipboard.getStringAsync();
-      if (text) setLink(extractLink(text) ?? text.trim());
-    } catch {
-      Alert.alert('Clipboard unavailable', 'Could not read from clipboard.');
-    }
-  };
-
   const startDownload = async (rawUrl: string): Promise<boolean> => {
     const trimmed = rawUrl.trim();
     if (!trimmed) return false;
@@ -245,12 +232,6 @@ export default function DownloadsScreen({ onWebpageLink }: Props) {
       return false;
     } finally {
       setBusy(false);
-    }
-  };
-
-  const submit = async () => {
-    if (await startDownload(link)) {
-      setLink('');
     }
   };
 
@@ -540,8 +521,6 @@ export default function DownloadsScreen({ onWebpageLink }: Props) {
     );
   };
 
-  const canSubmit = link.trim().length > 0 && !busy;
-
   return (
     <SafeAreaView style={[s.safe, { backgroundColor: theme.bg }]} edges={['top']}>
       <View style={[s.container, { backgroundColor: theme.bg }]}>
@@ -584,15 +563,6 @@ export default function DownloadsScreen({ onWebpageLink }: Props) {
                 fg="#fff"
               />
               <Btn
-                label="Fill Input"
-                onPress={() => {
-                  setLink(incoming.url);
-                  markHandled();
-                }}
-                bg={theme.buttonBg}
-                fg={theme.buttonText}
-              />
-              <Btn
                 label="Dismiss"
                 onPress={markHandled}
                 bg={theme.buttonBg}
@@ -602,44 +572,16 @@ export default function DownloadsScreen({ onWebpageLink }: Props) {
           </View>
         )}
 
-        <View style={s.inputRow}>
-          <TextInput
-            style={[
-              s.input,
-              {
-                backgroundColor: theme.inputBg,
-                color: theme.text,
-                borderColor: theme.border,
-              },
-            ]}
-            placeholder="Paste a video or file link (https://…)"
-            placeholderTextColor={theme.textMuted}
-            value={link}
-            onChangeText={setLink}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="go"
-            onSubmitEditing={canSubmit ? submit : undefined}
-          />
-          <Btn label="Paste" onPress={paste} bg={theme.buttonBg} fg={theme.buttonText} />
-        </View>
-        <TouchableOpacity
-          style={[s.primary, { backgroundColor: theme.accent }, !canSubmit && { opacity: 0.5 }]}
-          disabled={!canSubmit}
-          onPress={submit}
-        >
-          {busy ? <ActivityIndicator color="#fff" /> : <Text style={s.primaryText}>Download</Text>}
-        </TouchableOpacity>
         <FlatList
           data={items}
           keyExtractor={(i) => i.id}
           renderItem={renderItem}
           ListEmptyComponent={
             <Text style={[s.empty, { color: theme.textMuted }]}>
-              No downloads yet. Browse a video or paste an HTTPS link to start.
+              No downloads yet. Use the Browser or Video link tab to save videos &amp; photos.
             </Text>
           }
-          contentContainerStyle={{ paddingVertical: 12 }}
+          contentContainerStyle={{ paddingVertical: 8 }}
         />
 
         <View style={s.footer}>
@@ -694,23 +636,6 @@ const s = StyleSheet.create({
   },
   title: { fontSize: 22, fontWeight: '800' },
   subtitle: { fontSize: 12, marginTop: 2 },
-  inputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  input: {
-    flex: 1,
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    height: 46,
-    fontSize: 14,
-  },
-  primary: {
-    marginTop: 10,
-    borderRadius: 10,
-    height: 46,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  primaryText: { color: '#fff', fontWeight: '700', fontSize: 15 },
   card: {
     borderRadius: 14,
     borderWidth: 1,

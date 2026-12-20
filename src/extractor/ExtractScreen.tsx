@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { AudioIcon, VideoIcon } from '../components/Icons';
+import { PhotoPickerGrid } from '../components/PhotoPickerGrid';
 import { useSettingsStore } from '../config/settingsStore';
 import { enqueueExtractedDownload } from '../downloads/downloadManager';
 import { extractLink as parseSharedUrl } from '../downloads/linkExtractor';
@@ -214,7 +215,7 @@ export default function ExtractScreen({
               color: theme.text,
             },
           ]}
-          placeholder="https://..."
+          placeholder="Paste YouTube, Shorts, Instagram, TikTok, or Facebook link"
           placeholderTextColor={theme.textMuted}
           value={link}
           onChangeText={setLink}
@@ -363,23 +364,19 @@ export default function ExtractScreen({
             </View>
           )}
 
-          {effectiveTab === 'image' && imageOptions.length > 1 && (
-            <Pressable
-              style={[
-                styles.mainBtn,
-                { backgroundColor: theme.accent, marginTop: 0, marginBottom: 10 },
-                !!queueingKey && { opacity: 0.6 },
-              ]}
-              disabled={!!queueingKey}
-              onPress={async () => {
-                if (queueingKey) return;
-                setQueueingKey('__all_photos__');
+          {effectiveTab === 'image' ? (
+            <PhotoPickerGrid
+              options={imageOptions}
+              busy={Boolean(queueingKey)}
+              onDownload={async (selected) => {
+                if (queueingKey || selected.length === 0) return;
+                setQueueingKey('__photos__');
                 try {
                   await onBeforeDownload?.();
-                  for (const opt of imageOptions) {
+                  for (const opt of selected) {
                     await enqueueExtractedDownload({
                       url: opt.fromUrl,
-                      title: data?.title ?? 'instagram_photo',
+                      title: data?.title ?? 'photo',
                       thumbnail: opt.fromUrl,
                       ext: opt.ext,
                       headers: opt.headers,
@@ -392,62 +389,50 @@ export default function ExtractScreen({
                   setQueueingKey(null);
                 }
               }}
-            >
-              <Text style={styles.mainBtnText}>
-                {queueingKey === '__all_photos__'
-                  ? 'Queueing…'
-                  : `Download All Photos (${imageOptions.length})`}
-              </Text>
-            </Pressable>
-          )}
-
-          <FlatList
-            data={visibleOptions}
-            keyExtractor={(o) => o.key}
-            renderItem={({ item }) => {
-              const preferred = isPreferredOption(item, defaultQuality);
-              return (
-                <Pressable
-                  style={[
-                    styles.option,
-                    {
-                      backgroundColor: theme.card,
-                      borderColor: preferred ? theme.accentBorder : theme.border,
-                    },
-                    queueingKey === item.key && { borderColor: theme.accent },
-                    !!queueingKey && queueingKey !== item.key && { opacity: 0.5 },
-                  ]}
-                  onPress={() => void onPick(item)}
-                  disabled={!!queueingKey}
-                >
-                  {item.kind === 'image' && (
-                    <Image
-                      source={{ uri: item.fromUrl, headers: item.headers }}
-                      style={[styles.photoThumb, { backgroundColor: theme.surfaceAlt }]}
-                    />
-                  )}
-                  <View style={{ flex: 1 }}>
-                    <View style={styles.optionTitleRow}>
-                      <Text style={[styles.optionLabel, { color: theme.text }]}>{item.label}</Text>
-                      {preferred && (
-                        <View style={[styles.prefBadge, { backgroundColor: theme.accentSoft }]}>
-                          <Text style={[styles.prefBadgeText, { color: theme.accentText }]}>
-                            Default
-                          </Text>
-                        </View>
-                      )}
+            />
+          ) : (
+            <FlatList
+              data={visibleOptions}
+              keyExtractor={(o) => o.key}
+              renderItem={({ item }) => {
+                const preferred = isPreferredOption(item, defaultQuality);
+                return (
+                  <Pressable
+                    style={[
+                      styles.option,
+                      {
+                        backgroundColor: theme.card,
+                        borderColor: preferred ? theme.accentBorder : theme.border,
+                      },
+                      queueingKey === item.key && { borderColor: theme.accent },
+                      !!queueingKey && queueingKey !== item.key && { opacity: 0.5 },
+                    ]}
+                    onPress={() => void onPick(item)}
+                    disabled={!!queueingKey}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.optionTitleRow}>
+                        <Text style={[styles.optionLabel, { color: theme.text }]}>{item.label}</Text>
+                        {preferred && (
+                          <View style={[styles.prefBadge, { backgroundColor: theme.accentSoft }]}>
+                            <Text style={[styles.prefBadgeText, { color: theme.accentText }]}>
+                              Default
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      {item.sub ? (
+                        <Text style={[styles.optionSub, { color: theme.textMuted }]}>{item.sub}</Text>
+                      ) : null}
                     </View>
-                    {item.sub ? (
-                      <Text style={[styles.optionSub, { color: theme.textMuted }]}>{item.sub}</Text>
-                    ) : null}
-                  </View>
-                  <Text style={[styles.optionAction, { color: theme.accentText }]}>
-                    {queueingKey === item.key ? 'Starting…' : 'Download'}
-                  </Text>
-                </Pressable>
-              );
-            }}
-          />
+                    <Text style={[styles.optionAction, { color: theme.accentText }]}>
+                      {queueingKey === item.key ? 'Starting…' : 'Download'}
+                    </Text>
+                  </Pressable>
+                );
+              }}
+            />
+          )}
         </View>
       )}
     </View>

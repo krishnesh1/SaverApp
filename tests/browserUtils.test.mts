@@ -52,6 +52,10 @@ describe('isLikelyVideoPage', () => {
     assert.equal(isLikelyVideoPage('https://m.youtube.com/shorts/abc123'), true);
     assert.equal(isLikelyVideoPage('https://www.instagram.com/reel/xyz/'), true);
     assert.equal(isLikelyVideoPage('https://www.tiktok.com/@user/video/123456'), true);
+    assert.equal(isLikelyVideoPage('https://vm.tiktok.com/ZM12345/'), true);
+    assert.equal(isLikelyVideoPage('https://www.facebook.com/share/r/abc123/'), true);
+    assert.equal(isLikelyVideoPage('https://www.facebook.com/share/p/abc123/'), true);
+    assert.equal(isLikelyVideoPage('https://www.facebook.com/photo/?fbid=12345'), true);
     assert.equal(isLikelyVideoPage('https://cdn.example.com/clip.mp4'), true);
     assert.equal(isLikelyVideoPage('https://m.youtube.com/'), false);
   });
@@ -330,12 +334,21 @@ describe('options builders', () => {
     assert.equal(isInstagramUrl('https://www.youtube.com/watch?v=123'), false);
 
     assert.equal(
-      isInstagramLoginRequiredError('https://www.instagram.com/p/XYZ/', 'ERROR: Requested content is not available, rate-limit reached or login required'),
+      isInstagramLoginRequiredError('https://www.instagram.com/p/XYZ/', 'ERROR: Requested content is not available, login required'),
       true,
     );
     assert.equal(
       isInstagramLoginRequiredError('https://www.instagram.com/reel/XYZ/', 'This Instagram post is private'),
       true,
+    );
+    // Public photo / generic errors must NOT falsely ask to log in!
+    assert.equal(
+      isInstagramLoginRequiredError('https://www.instagram.com/p/XYZ/', 'No video formats found'),
+      false,
+    );
+    assert.equal(
+      isInstagramLoginRequiredError('https://www.instagram.com/p/XYZ/', 'Could not load this Instagram post'),
+      false,
     );
     assert.equal(
       isInstagramLoginRequiredError('https://www.youtube.com/watch?v=123', 'Sign in to confirm'),
