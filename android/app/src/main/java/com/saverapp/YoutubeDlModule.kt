@@ -109,26 +109,6 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
 
   override fun getName(): String = "SaverYoutubeDL"
 
-  @Volatile
-  private var autoUpdateStarted = false
-
-  private fun maybeAutoUpdateYoutubeDLInBackground() {
-    if (autoUpdateStarted) return
-    val prefs = reactContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-    val last = prefs.getLong(PREF_LAST_UPDATE_MS, 0L)
-    if (System.currentTimeMillis() - last < AUTO_UPDATE_INTERVAL_MS) return
-    autoUpdateStarted = true
-    executor.execute {
-      try {
-        ensureInitialized()
-        YoutubeDL.getInstance().updateYoutubeDL(reactContext.applicationContext, UpdateChannel.STABLE)
-        prefs.edit().putLong(PREF_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
-      } catch (_: Exception) {
-        // Retry on a later launch
-      }
-    }
-  }
-
   private fun ensureInitialized() {
     if (initialized) return
     synchronized(initLock) {
@@ -144,7 +124,6 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       }
       initialized = true
     }
-    maybeAutoUpdateYoutubeDLInBackground()
   }
 
   private fun validateHttpUrl(rawUrl: String): String {
@@ -223,6 +202,9 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       if (isInstagramUrl(url)) {
         candidates.add("https://www.instagram.com/")
         candidates.add("https://instagram.com/")
+      } else if (isYouTubeUrl(url)) {
+        candidates.add("https://www.youtube.com/")
+        candidates.add("https://m.youtube.com/")
       } else if (isFacebookUrl(url)) {
         candidates.add("https://www.facebook.com/")
         candidates.add("https://m.facebook.com/")
@@ -247,11 +229,12 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
-  private fun writeTempNetscapeCookiesFile(url: String): File? {
-    val cookieStr = getCookieStringForUrl(url) ?: return null
-    // Only write cookies when the user is ACTUALLY authenticated for this site.
-    // Sending anonymous tracking cookies (e.g. csrftoken/mid) causes login walls on PUBLIC posts!
-    if (!hasAuthCookieForUrl(url, cookieStr)) return null
+  private fun hasAuthCookieForYouTube(cookieStr: String?): Boolean {
+    return extractCookieValue(cookieStr, "SID") != null ||
+      extractCookieValue(cookieStr, "__Secure-1PSID") != null
+  }
+
+  private fun writeRawNetscapeCookiesFile(url: String, cookieStr: String): File? {
     val host = Uri.parse(url).host ?: return null
     val domain = rootCookieDomain(host)
     val expiry = (System.currentTimeMillis() / 1000L) + 60L * 60L * 24L * 30L
@@ -277,6 +260,14 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     } catch (_: Exception) {
       null
     }
+  }
+
+  private fun writeTempNetscapeCookiesFile(url: String): File? {
+    val cookieStr = getCookieStringForUrl(url) ?: return null
+    // Only write cookies when the user is ACTUALLY authenticated for this site.
+    // Sending anonymous tracking cookies (e.g. csrftoken/mid) causes login walls on PUBLIC posts!
+    if (!hasAuthCookieForUrl(url, cookieStr)) return null
+    return writeRawNetscapeCookiesFile(url, cookieStr)
   }
 
   private fun unescapeHtmlAndJsonUrl(raw: String): String {
@@ -1087,7 +1078,6 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
     audioFormat: String?,
     useAria2c: Boolean,
     cookiesFile: File?,
-    ytClientArg: String? = null,
     overrideFormat: String? = null,
   ): YoutubeDLRequest {
     return YoutubeDLRequest(safeUrl).apply {
@@ -1095,42 +1085,25 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
       addOption("--no-playlist")
       addOption("--no-warnings")
       addOption("--no-mtime")
-      addOption("--no-color")
       addOption("--newline")
-      addOption("--progress")
+      addOption("--socket-timeout", "20")
+      addOption("--concurrent-fragments", "16")
+      addOption("--http-chunk-size", "10M")
+      addOption("--buffer-size", "128K")
+      addOption("--no-check-formats")
+      addOption("--fragment-retries", "2")
       if (cookiesFile != null && cookiesFile.exists()) {
         addOption("--cookies", cookiesFile.absolutePath)
       }
-      addOption(
-        "--progress-template",
-        "download:${PROG_PREFIX}%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
-      )
-      addOption("--socket-timeout", "10")
-      addOption("--force-ipv4")
-      addOption("--retries", "2")
-      addOption("--fragment-retries", "2")
-      addOption("--concurrent-fragments", "8")
-      addOption("--buffer-size", "256K")
-      addOption("--no-check-formats")
-      addOption("--extractor-retries", "1")
-      if (isYouTubeUrl(safeUrl)) {
-        val args = if (!ytClientArg.isNullOrBlank()) {
-          "youtube:player_client=$ytClientArg;skip=translated_subs"
-        } else {
-          "youtube:skip=translated_subs"
-        }
-        addOption("--extractor-args", args)
-      }
 
       if (useAria2c) {
+        // Restore proven v1.0.3 turbo aria2c speed on http/https (leaves m3u8/HLS to native fragment engine).
         addOption("--downloader", "http:libaria2c.so")
         addOption("--downloader", "https:libaria2c.so")
         addOption(
           "--downloader-args",
-          "aria2c:-x 8 -s 8 -j 8 -k 1M --file-allocation=none --max-connection-per-server=8 --min-split-size=1M --summary-interval=1 --console-log-level=notice --show-console-readout=true --enable-color=false --connect-timeout=8 --timeout=15 --max-tries=2 --retry-wait=1",
+          "aria2c:-x 16 -s 16 -j 16 -k 1M --file-allocation=none --max-connection-per-server=16 --min-split-size=1M --summary-interval=1 --console-log-level=notice --show-console-readout=true --enable-color=false",
         )
-      } else {
-        addOption("--http-chunk-size", "10M")
       }
 
       if (isAudioOnly) {
@@ -1303,7 +1276,6 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           if (!isInsta) {
             addOption("--no-playlist")
           }
-          addOption("--force-ipv4")
           addOption("--no-warnings")
           addOption("--no-progress")
           addOption("--no-check-formats")
@@ -1326,7 +1298,40 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
           YoutubeDL.getInstance().execute(request, extractId)
         } catch (ytErr: Exception) {
           val msg = ytErr.message?.lowercase(Locale.US).orEmpty()
-          if (isInsta) {
+          // Only if YouTube explicitly asks "not a bot" AND user signed into YouTube in Browser, retry with their cookies.
+          if (isYt && (msg.contains("not a bot") || msg.contains("sign in to confirm"))) {
+            if (hasAuthCookieForYouTube(rawCookies) && rawCookies != null) {
+              val ytCookieFile = writeRawNetscapeCookiesFile(safeUrl, rawCookies)
+              if (ytCookieFile != null) {
+                try {
+                  cookiesFile?.delete()
+                  cookiesFile = ytCookieFile
+                  val authReq = YoutubeDLRequest(safeUrl).apply {
+                    addOption("--dump-single-json")
+                    addOption("--skip-download")
+                    addOption("--no-playlist")
+                    addOption("--no-warnings")
+                    addOption("--no-progress")
+                    addOption("--no-check-formats")
+                    addOption("--cookies", ytCookieFile.absolutePath)
+                  }
+                  YoutubeDL.getInstance().execute(authReq, extractId)
+                } catch (_: Exception) {
+                  throw RuntimeException(
+                    "YouTube asked to verify you're not a bot on this network. Open YouTube in the Browser tab and sign in, or switch Wi-Fi / mobile data.",
+                    ytErr,
+                  )
+                }
+              } else {
+                throw ytErr
+              }
+            } else {
+              throw RuntimeException(
+                "YouTube asked to verify you're not a bot on this network. Open YouTube in the Browser tab and sign in, or switch Wi-Fi / mobile data.",
+                ytErr,
+              )
+            }
+          } else if (isInsta) {
             val fallback = runInstagramFallbacks()
             if (fallback != null) {
               promise.resolve(fallback)
@@ -1349,15 +1354,16 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
               throw RuntimeException(hint, ytErr)
             }
             throw RuntimeException("Could not load this Instagram post. Open it in the Browser tab and tap Save.", ytErr)
-          }
-          if (isFb) {
+          } else if (isFb) {
             val fbFallback = extractFacebookFallbackFromHtml(safeUrl, authCookie)
             if (fbFallback != null) {
               promise.resolve(fbFallback)
               return@execute
             }
+            throw ytErr
+          } else {
+            throw ytErr
           }
-          throw ytErr
         }
 
         val rawJson = response.out.trim()
@@ -1462,10 +1468,11 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         val safeBase = baseFileName.replace(Regex("[^\\w\\-]+"), "_").trim('_').take(60).ifEmpty { "video" }
         val outputTemplate = "$cleanDir/$safeBase.%(ext)s"
 
-        // Use aria2c for non-YouTube, non-TikTok hosts; YouTube & TikTok work reliably and fast with chunked native yt-dlp.
-        val preferAria2c = aria2cAvailable && !isYt && !isTt
+        // Proven v1.0.3 turbo mode: use aria2c on http/https (except TikTok where native yt-dlp avoids CDN 403).
+        val preferAria2c = aria2cAvailable && !isTt
+        val rawCookies = getCookieStringForUrl(safeUrl)
 
-        val runOnce = { useAria: Boolean, ytClientArg: String?, overrideFmt: String? ->
+        val runOnce = { useAria: Boolean, ckFile: File?, overrideFmt: String? ->
           val req = buildDownloadRequest(
             safeUrl = safeUrl,
             outputTemplate = outputTemplate,
@@ -1473,8 +1480,7 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
             isAudioOnly = isAudioOnly,
             audioFormat = audioFormat,
             useAria2c = useAria,
-            cookiesFile = cookiesFile,
-            ytClientArg = ytClientArg,
+            cookiesFile = ckFile,
             overrideFormat = overrideFmt,
           )
           YoutubeDL.getInstance().execute(req, taskId) { progress, etaInSeconds, line ->
@@ -1488,46 +1494,39 @@ class YoutubeDlModule(private val reactContext: ReactApplicationContext) :
         }
 
         try {
-          runOnce(preferAria2c, null, null)
+          runOnce(preferAria2c, cookiesFile, null)
         } catch (firstErr: Exception) {
           if (isCancelledErr(firstErr)) throw firstErr
           val msg = firstErr.message?.lowercase(Locale.US).orEmpty()
 
-          if (isYt && (msg.contains("403") || msg.contains("forbidden") || msg.contains("requested format is not available") || msg.contains("sabr"))) {
-            val h = extractHeightHint(formatSelector)
-            val fallbackVideoFmt = if (isAudioOnly) {
-              "bestaudio/best"
-            } else if (h != null) {
-              "bv*[height<=$h]+ba/b[height<=$h]/b"
+          if (isYt && (msg.contains("not a bot") || msg.contains("sign in to confirm")) && hasAuthCookieForYouTube(rawCookies) && rawCookies != null) {
+            val ytCookieFile = writeRawNetscapeCookiesFile(safeUrl, rawCookies)
+            if (ytCookieFile != null) {
+              cookiesFile?.delete()
+              cookiesFile = ytCookieFile
+              emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying with sign-in…")
+              runOnce(false, ytCookieFile, null)
             } else {
-              "bv*[height<=1080]+ba/b[height<=1080]/b"
-            }
-            try {
-              emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
-              runOnce(false, "android_vr,tv", fallbackVideoFmt)
-            } catch (secondErr: Exception) {
-              if (isCancelledErr(secondErr)) throw secondErr
-              try {
-                emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
-                runOnce(false, "mweb,web_safari,ios", if (isAudioOnly) "bestaudio/best" else "b[ext=mp4]/b")
-              } catch (thirdErr: Exception) {
-                if (isCancelledErr(thirdErr)) throw thirdErr
-                // Last resort: update yt-dlp once and retry with fresh YouTube extractor!
-                emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Updating engine…")
-                try {
-                  YoutubeDL.getInstance().updateYoutubeDL(reactContext.applicationContext, UpdateChannel.STABLE)
-                  reactContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-                    .edit()
-                    .putLong(PREF_LAST_UPDATE_MS, System.currentTimeMillis())
-                    .apply()
-                } catch (_: Exception) {
-                }
-                runOnce(false, null, fallbackVideoFmt)
-              }
+              throw firstErr
             }
           } else if (preferAria2c) {
+            val h = extractHeightHint(formatSelector)
+            val fallbackFmt = if (isYt && (msg.contains("403") || msg.contains("forbidden"))) {
+              if (isAudioOnly) "bestaudio/best"
+              else if (h != null) "bv*[height<=$h]+ba/b[height<=$h]/b"
+              else "bv*[height<=1080]+ba/b[height<=1080]/b"
+            } else {
+              null
+            }
             emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying download…")
-            runOnce(false, null, null)
+            runOnce(false, cookiesFile, fallbackFmt)
+          } else if (isYt && (msg.contains("403") || msg.contains("forbidden"))) {
+            val h = extractHeightHint(formatSelector)
+            val fallbackFmt = if (isAudioOnly) "bestaudio/best"
+            else if (h != null) "bv*[height<=$h]+ba/b[height<=$h]/b"
+            else "bv*[height<=1080]+ba/b[height<=1080]/b"
+            emitProgressEvent(taskId, -1.0, -1.0, 0L, 0L, null, "preparing", "Retrying stream…")
+            runOnce(false, cookiesFile, fallbackFmt)
           } else {
             throw firstErr
           }
