@@ -1,0 +1,71 @@
+buildscript {
+    ext {
+        ndkVersion = "27.1.12297006"
+    }
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.android.tools.build:gradle")
+        classpath("com.facebook.react:react-native-gradle-plugin")
+        def kotlinVersion = findProperty('android.kotlinVersion')
+        classpath(kotlinVersion ? "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion" : "org.jetbrains.kotlin:kotlin-gradle-plugin")
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://www.jitpack.io' }
+    }
+}
+
+apply plugin: "expo-root-project"
+apply plugin: "com.facebook.react.rootproject"
+
+// Patch older third-party RN libraries for AGP 9 / Java 9+ compatibility without editing node_modules.
+subprojects { subproject ->
+    def patchLegacyLib = { String pkgNamespace ->
+        subproject.plugins.withId("com.android.library") {
+            subproject.android {
+                namespace = pkgNamespace
+            }
+        }
+        subproject.afterEvaluate {
+            if (subproject.plugins.hasPlugin("com.android.library")) {
+                subproject.android {
+                    namespace = pkgNamespace
+                    compileSdk = rootProject.ext.compileSdkVersion
+                    buildToolsVersion = rootProject.ext.buildToolsVersion
+                    defaultConfig {
+                        minSdk = rootProject.ext.minSdkVersion
+                        targetSdk = rootProject.ext.targetSdkVersion
+                    }
+                    compileOptions {
+                        sourceCompatibility JavaVersion.VERSION_17
+                        targetCompatibility JavaVersion.VERSION_17
+                    }
+                }
+            }
+        }
+    }
+    if (subproject.name == "react-native-share-menu") {
+        patchLegacyLib("com.meedan")
+    } else if (subproject.name == "react-native-fs") {
+        patchLegacyLib("com.rnfs")
+    } else if (subproject.name == "expo-modules-core") {
+        subproject.afterEvaluate {
+            if (subproject.plugins.hasPlugin("com.android.library")) {
+                subproject.android {
+                    externalNativeBuild {
+                        cmake {
+                            buildStagingDirectory = file("F:/cxx/emc")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
